@@ -1,0 +1,321 @@
+# Design
+
+## Context
+
+See `proposal.md` — Why. The design rests on facts verified in the sibling projects.
+
+**What the core already publishes** (`vtherm_api` 0.14.1, and consumed by the core at the
+time of writing):
+
+| Contract                                                             | Where the core consumes it                        | What it gives the plugin                                                                                            |
+| -------------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `InterfaceUnderlyingObservationHook.async_on_underlying_observation` | `external_manager.py` hook dispatch, 10 s timeout | one observation per changed attribute of one equipment, with old/new state                                          |
+| `ThermostatRuntime.async_request_external_demand`                    | `base_thermostat.py:1154`                         | `ExternalDemand` → `ErrorResult(status, reason, adopted_*, intention_revision, demand_id)`                          |
+| `InterfaceUnderlyingCommandSentHook`                                 | `underlying_command.py:51`                        | notification that a command was actually sent                                                                       |
+| `InterfaceExternalCommandHook`                                       | `external_manager.py:276/289`                     | accepted command with its cause, including `source` user/internal                                                   |
+| `InterfacePresetExpirationHold`                                      | `feature_timed_preset_manager.py:304`             | `async_hold_preset_expiration(origin, max_hold_sec) -> token`, released by `async_release_preset_expiration(token)` |
+| `intention_revision` / `underlying_diagnostics`                      | `base_thermostat.py:1064/1069`                    | staleness detection and a diagnostic surface                                                                        |
+
+Two contracts live on the base protocol, the two runtime extensions on
+`InterfaceVariationRuntime` / `InterfaceUnderlyingDiagnosticsRuntime`. The plugin must test
+for the extension protocols, not for attributes of the base protocol — `0.14.0` shipped them
+in the wrong place and broke `isinstance`, `0.14.1` fixed it.
+
+**What the core hard-codes today** — the five constants this plugin turns into settings, with
+their evidence:
+
+| Constant                  | Value               | Evidence                             |
+| ------------------------- | ------------------- | ------------------------------------ |
+| command debounce          | 5 s                 | `thermostat_climate.py:1139`         |
+| post-off settle window    | 15 s                | `underlyings.py:71`, used at `:1094` |
+| induced-command budget    | 3                   | `thermostat_climate.py:1230`         |
+| ambiguity tolerance       | 1 step              | `thermostat_climate.py:1015-1035`    |
+| duplicate report handling | delay not restarted | `thermostat_climate.py:1139`         |
+
+**What the core will remove**: the whole Follow feature, its switch, and the dashboard
+`underlying_temperature_tracking` block read by `core_sync_temp.ts:337-385`. The plugin is
+designed against that state. It never reads `follow_underlying_temp_change`, never emulates
+the core attribute key, and never depends on `core_sync_temp`.
+
+**Constraint discovered during research**: `MAX_PRESET_EXPIRATION_HOLD_SEC = 30.0`
+(`feature_timed_preset_manager.py:30`) clamps `async_hold_preset_expiration`. A debounce longer
+than that would let the expiration resume before the decision, so the setting is bounded at 30.
+
+**Constraint discovered during research**: the core `unique_id` of the switch is
+`f"{device_name}_follow_underlying_temp_change"` (`switch.py:126`), which is not derivable from
+the VTherm unique id. The plugin therefore cannot recompute the historical `entity_id`; it must
+adopt it from the registry.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- Reproduce the nine Follow rules of the study table exactly, with every constant configurable.
+- Ship even while the core still contains the feature: nothing the plugin does requires the
+  core Follow code to be absent, and nothing it does collides with it once installed correctly.
+- Preserve the historical switch identity so no user automation breaks.
+- Make the settings understandable before they are saved, through one frozen scenario.
+- Keep the policy isolated: a failure, an exception or a timeout in the plugin never blocks the
+  thermostat.
+
+**Non-Goals:**
+
+- Removing the Follow code from the core, or migrating its switch state.
+- Editing `vtherm_dashboard`, `core_sync_temp.ts`, or the core integration.
+- Changing any `vtherm_api` contract.
+- Recovering the exact per-report verdicts of the past: the trace starts when the plugin runs.
+- A general-purpose charting component: the drawing is one scenario, one shape.
+
+## Decisions
+
+### 1. Feature-manager factory registered through `vtherm_api`, not a separate hook client
+
+The plugin registers a factory with `VThermAPI.register_feature_manager` and lets the core
+instantiate one manager per VTherm (`external_manager.py:65-118`). The alternative — the plugin
+subscribing to the bus itself and correlating by entity — was rejected: it duplicates the
+lifecycle, loses the per-VTherM identity, and cannot use `post_init`.
+
+Consequences: `supports()` decides eligibility; `create()` returns an object implementing the
+observation, command-sent and external-command hooks; hook calls are wrapped by the core with a
+10 s timeout (`UNDERLYING_HOOK_TIMEOUT_SEC`), so the plugin's handler must never block — every
+synchronous decision is taken immediately, the only latency is the debounce timer.
+
+### 2. All state in the thermostat, none in the plugin cache
+
+The plugin keeps only three pieces of per-thermostat state: the pending candidate (value,
+deadline, source equipment), the consumed budget, and the trace. Everything else is read from
+the thermostat on demand: the effective mode, the requested mode, the state revision, the list
+and alignment of the equipment, `last_sent_temperature`, `last_off_sent_at`,
+`accepts_external_demands`.
+
+Alternative rejected: caching the thermostat state in the plugin. It would go stale during
+valve recalibration and protections, and would have to replicate the effective-state
+calculation, which is exactly what the extraction intends to avoid.
+
+### 3. Adoption through a demand, never by writing state
+
+Every accepted change becomes an `ExternalDemand(origin="follow_device_changes",
+as_manual_gesture=True, echo_of_device_state=True, expected_revision=<revision at observation>)`.
+The core then applies its own refusal order (readiness, busy, invalid origin, stale intention,
+empty demand, unsupported mode, invalid temperature, lock) and returns an `ErrorResult` the
+plugin logs and traces. `echo_of_device_state=True` makes the core record the value as present
+on the equipment, which is what prevents the adopted value from being sent straight back.
+
+The plugin never calls a service directly and never writes the core cache. Alternative
+rejected: calling `climate.set_temperature` / `set_hvac_mode` and then patching the cache — it
+bypasses protections and locks, and races the effective-state calculation.
+
+`expected_revision` is what implements "obsolete candidate dropped": the demand is refused with
+`intention_changed` when the intention moved during the debounce.
+
+### 4. After-send budget, not before-send
+
+The study accepts that counting can only happen after the fact: the command-sent hook tells how
+many commands were actually dispatched. The plugin counts on
+`InterfaceUnderlyingCommandSentHook`, so a refused or unsent command costs nothing, and a
+candidate is admitted while `consumed < max_induced_commands`.
+
+Accepted consequence: when a single demand fans out to several equipments, the budget can be
+exceeded by at most `nb_underlyings - 1` in one step. There is no unbounded loop, because each
+admission still requires a fresh observation and each send consumes at least one unit.
+
+Alternative rejected: pre-counting on demand submission. It would refuse legitimate
+single-command demands in multi-equipment setups, where one demand is legitimately followed by
+`nb_underlyings` sends.
+
+Rearm point: `InterfaceExternalCommandHook` with `source == user` resets the consumed budget and
+drops the pending candidate. Internal operations are ignored — a valve recalibration must not
+grant a fresh budget.
+
+### 5. Debounce as an `asyncio` timer plus a preset-expiration hold
+
+The candidate is applied by a scheduled callback after `candidate_delay_sec`. A repeated
+identical report does not reschedule (single-timer identity compare on the value); a different
+value reschedules. While the timer is armed, the plugin holds the timed-preset expiration with
+`async_hold_preset_expiration(origin="follow_device_changes", max_hold_sec=candidate_delay_sec)`
+and releases the token when the candidate is decided, dropped, or replaced. If the hold request
+is refused or the thermostat has no timed preset, the debounce proceeds without it — the hold is
+an optimization against a specific race, not a prerequisite.
+
+Alternative rejected: implementing the debounce with `async_call_later` only, as the core does.
+Without the hold, an expiration landing inside the debounce silently replaces the intent and the
+adoption is then refused as `intention_changed` — a real loss the hold avoids.
+
+### 6. Eligibility: every thermostat over a climate, valve regulation included
+
+`supports()` accepts `thermostat_over_climate` only, which is the same set the core used
+(`switch.py:39`). Valve regulation is **not** excluded, contrary to the auto_start_stop model,
+because the core created the switch for valve-regulated thermostats too and excluding them would
+remove a capability users have today.
+
+Consequence documented as an accepted gap: while the valve recalibration lock is held, the
+thermostat reports `accepts_external_demands = False` and withholds observations, so the policy
+is blind for that window and takes no decision. It does not try to compensate.
+
+### 7. `entity_id` adoption: pre-register, then rename, then defer
+
+The switch is created through the registry, not by deriving an identifier:
+
+1. Compute the target `entity_id`: the historical `entity_id` found in the entity registry
+   (including deleted entries) for the same device, matched by the historical unique-id suffix;
+   otherwise a fresh `switch.<slug>_follow_device_changes`.
+2. Create the registry entry with `async_get_or_create(domain="switch", platform=DOMAIN,
+   unique_id=f"{vtherm_unique_id}_follow_device_changes", config_entry=<global entry>,
+   suggested_object_id=<target without domain>)`. Never let Home Assistant append a numeric
+   suffix: if the returned `entity_id` differs from the target, the case is handled below.
+3. When the target is still owned by the previous implementation, **defer**: the platform setup
+   returns no entity for that thermostat yet and schedules a retry. It does not create a
+   suffixed duplicate.
+4. Once free, `async_update_entity(entity_id, new_entity_id=target, config_entry_id=...)` and
+   mark the entry with a stored adoption flag so that later runs skip the whole path.
+
+Why not derive the identifier: the historical identifier derives from the *device name*, which
+the user may have renamed, and the plugin's identifier derives from the VTherm unique id. They
+diverge in both directions. Why not a migration on the core side: the proposal scopes the core
+removal out, and a plugin cannot wait for another integration's release.
+
+Side effect used deliberately: because the identifier is adopted, `async_get_last_state()`
+returns the historical on/off for free, so the restore cascade needs no migration code. The
+cascade is: stored extra data → dedicated-entry seed → last state of the adopted identifier →
+off.
+
+### 8. Two entry shapes, resolved flat
+
+`global` entry (`unique_id = DOMAIN`, auto-created on first setup) and dedicated entries
+(`unique_id = f"{DOMAIN}-{vtherm_uid}"`). Resolution is `dedicated` → `global` → defaults, with
+**no** per-key fallback from the global entry into a dedicated one. The alternative — partial
+inheritance — was rejected: it makes a dedicated entry's behaviour depend on a global edit made
+later, and the card could no longer say what a value is.
+
+`CONFIG_FIELDS` is a single ordered tuple of `ConfigField(key, kind, min, max, step, unit)`
+consumed by the options form builder, the WebSocket write validator and the card's layout. One
+declaration means the form cannot drift from the validator. Writes are validated all-at-once and
+report every faulty key, so the card can mark several fields in one round trip.
+
+Because the switch is created at install, before any dedicated entry exists, the switch is
+hosted by the **global** entry. A dedicated entry therefore carries values only, never
+entities — which is why deleting a dedicated entry cannot delete a switch.
+
+### 9. One implementation per thermostat, two switches never coexist usefully
+
+While the core still ships its feature, both switches exist. The plugin does not detect or fight
+it: the double-adoption case is an installation concern, handled by turning the core switch off
+before turning the plugin's on. Attempting runtime arbitration would require reading the core
+switch, which the design forbids.
+
+### 10. The trace is plugin data under a plugin key
+
+`underlying_diagnostics` and the dashboard `underlying_temperature_tracking` block disappear
+with the core. The plugin publishes its own attribute, under its own key, with its own bounded
+shape, and its own widget reads it. It does not reuse the removed key, so a dashboard that still
+looks for the core block simply finds nothing — the correct post-removal behaviour.
+
+The trace is a `deque` of bounded length on the manager, serialized on demand into the attribute.
+Serializing on read (rather than maintaining a dict) keeps the write path synchronous and cheap,
+which matters because it runs inside a 10 s-budget hook.
+
+### 11. The diagram is a pure function of the draft
+
+The card computes the scenario from the draft values, client-side, with the same arithmetic the
+policy uses: `candidate_delay_sec`, `off_settle_delay_sec`, `max_induced_commands`,
+`ambiguity_step_ratio`, `restart_candidate_on_duplicate`. The scenario is a fixed event list
+(report equal to the last command → echo; report inside one step → ambiguous; report after an
+off → blocked; two reports in a row → first delayed then applied; further reports → budget
+ceiling), and the drawing places each verdict according to the values.
+
+Alternatives rejected:
+
+- *Replaying Home Assistant history*: it would show what happened, not what will happen, and it
+  needs server data the card does not need — the user rejected a diagnostic chart explicitly.
+- *A server-computed decision journal*: it duplicates the policy, so the drawing could diverge
+  from the real behaviour, and it makes the card depend on a WebSocket round trip.
+
+Given the frozen scenario, the drawing must visibly react to each field or it teaches nothing;
+the specs require that, and the tests assert it per field.
+
+Rendering rules: hand-written inline SVG with a viewBox in the same coordinate style as the
+dashboard diagram library, but wider (`0 0 360 140`) than the library's `240x96` because verdict
+labels and a budget counter share the space. Colors come only from the theme classes the
+dashboard already defines (`d-axis`, `d-grid`, `d-area`, `d-area-warn`, `d-area-ctx`, `d-mark`,
+`d-limit`, `d-text`, `d-example`). Text comes only from the translation catalogue. Numbers are
+formatted with `Intl`. The drawing lives inside the card; it is not passed through the field-level
+help slot, whose diagram registry is closed to plugins.
+
+### 12. Card layout: declared grid, computed alignment
+
+The card body is a CSS grid with `grid-template-columns: repeat(3, minmax(0, 1fr))` on a wide
+container and a media/container query reducing it to two then one column. The action row is
+`display: flex; justify-content: flex-end;` with a destructive action isolated by
+`margin-right: auto`. Alignment is verified in tests on the **computed** `justify-content`, not on
+the rendered child order — the DOM order cannot distinguish a right-aligned row from a
+left-aligned one, and the previous attempt got this wrong.
+
+The save path sends only the dirty fields, built by diffing the draft against the effective
+values. A refused write keeps the draft and marks the offending fields, so nothing the user typed
+is lost.
+
+### 13. Module layout mirrors the validated sibling plugin
+
+Adapted from `vtherm_auto_start_stop` / `vtherm_pellet_stove`, so that reviewers and future
+maintainers read the same shapes:
+
+```
+custom_components/vtherm_follow_device_changes/
+  __init__.py          setup/unload, factory registration, static path, UI registration
+  const.py             DOMAIN, CONFIG_FIELDS, DEFAULT_OPTIONS, verdicts, CSS/theme names
+  config_flow.py       global + dedicated flows, reconfigure, options flow
+  config_store.py      find entries, resolve effective, validate, seed a dedicated entry
+  registry.py          eligible thermostats + entity_id adoption
+  switch.py            one switch per thermostat, hosted by the global entry
+  entity.py            shared restore cascade and device resolution
+  factory.py           FeatureManagerFactory: name / supports / create
+  manager.py           the policy: observations, candidates, budget, trace
+  trace.py             bounded deque, serialization, verdict vocabulary
+  websocket.py         config read/write API on top of config_store
+  translations/        en.json, fr.json
+  www/                 built bundle (committed, HACS ships it as-is)
+ui/                    TypeScript sources, vite config, vitest suites
+```
+
+## Risks / Trade-offs
+
+- **Budget overshoot in one step** (`≤ nb_underlyings - 1`) → accepted and documented; bounded,
+  cannot loop, and each admission needs a fresh observation and each send consumes a unit.
+- **Blind window during valve recalibration** → accepted; `accepts_external_demands` is false
+  there, and compensating would mean reading the recalibration state, which is core-private.
+- **Two switches during the transition** → installation constraint documented in the README: turn
+  the core switch off before enabling the plugin's. No code guard, by explicit decision.
+- **`entity_id` adoption races** a core that still holds the identifier → deferral plus retry;
+  the adoption never accepts a suffixed identifier, so the worst case is a late switch, not a
+  duplicate.
+- **A renamed historical switch is invisible to suffix matching** → mitigated by also matching
+  the historical unique-id suffix in `deleted_entities`, and by the adoption flag stored on the
+  entry so the path runs once.
+- **The drawing could drift from the policy** → the scenario is arithmetic on the same five
+  values, with no policy code shared by copy; the tests assert the drawing reacts per field, and
+  the verdict vocabulary is defined once in `const.py` and once in the UI catalogue.
+- **A `True`/`0` falsiness bug on temperatures** → every numeric comparison is written
+  explicitly (`is not None`, `== 0`), never `if value:`, because a setpoint of `0` and an empty
+  batch are both legitimate.
+- **The bundle must be committed** → CI does not install Node; the build is run locally, the
+  output committed under `www/`, and the build is verified reproducible before tagging.
+- **Hook timeouts** → the observation handler does only synchronous work and schedules; it never
+  awaits the debounce, which would exceed the 10 s budget.
+
+## Migration Plan
+
+1. Publish the repository with the built bundle, so HACS installs a working integration.
+2. Document the transition in the README: turn the core switch **off** before turning the
+   plugin's switch **on**, and expect the switch to adopt its existing identifier.
+3. Deploy and verify on a test instance: the switch adopts its identifier, keeps its restored
+   state, and drives the policy.
+4. Rollback is uninstalling the plugin: the core feature is untouched, and the adopted
+   identifier returns to being an orphan the core did not own — the core switch keeps working.
+5. The core removal lands later, in the core's own release; this plugin needs no change then.
+
+## Open Questions
+
+- Whether the deferred adoption needs a dedicated retry scheduler or can reuse the existing
+  reload of the global entry — deferrable, it changes neither the specs nor the task order.
+- Whether the overview widget should later show a short history instead of the last few
+  decisions — deferrable, the trace already carries the data.

@@ -1,0 +1,128 @@
+# Spec Delta
+
+## Purpose
+
+Records, for a bounded recent period, what the policy decided for every change it saw, and
+shows those real verdicts on the thermostat overview so that a user can tell why a value
+reported by the equipment was or was not followed.
+
+## ADDED Requirements
+
+### Requirement: Bounded decision trace per thermostat
+
+The policy SHALL keep, per thermostat, a bounded trace of the decisions it took, each entry
+carrying at least the equipment, the observed value, the verdict, the reason and the time. The
+trace SHALL be bounded and SHALL discard its oldest entries rather than growing without limit
+or losing the most recent ones.
+
+#### Scenario: Trace holds the most recent decisions
+
+- **GIVEN** a trace with a maximum number of entries
+- **WHEN** more decisions are taken than the maximum
+- **THEN** the trace keeps the most recent ones
+- **AND** its size never exceeds the maximum
+
+#### Scenario: Trace entries carry the verdict and its reason
+
+- **WHEN** a decision is recorded
+- **THEN** the entry names the equipment, the observed value, the verdict and the reason
+
+### Requirement: One verdict vocabulary
+
+Every decision SHALL be reported with a verdict taken from one closed vocabulary, and a verdict
+SHALL mean the same thing in the trace, in the logs and in the diagram shown in the
+configuration card.
+
+#### Scenario: Applied verdict
+
+- **WHEN** a change becomes an intention of the thermostat
+- **THEN** the verdict is applied
+
+#### Scenario: Ignored verdicts are distinguished
+
+- **WHEN** a change is not followed
+- **THEN** the verdict distinguishes an echo, an ambiguous value, a value inside the post-off
+  window, a value out of bounds, a value beyond the budget, and an alignment refusal
+
+### Requirement: Trace published as an attribute of the thermostat
+
+The trace SHALL be readable from the thermostat state without a dedicated call, so that the
+dashboard can show it with the data it already holds, and the trace SHALL disappear cleanly
+when the policy is disabled or removed.
+
+#### Scenario: Attribute present while the policy is enabled
+
+- **GIVEN** a thermostat whose switch is on
+- **WHEN** its state is read
+- **THEN** the trace is available under an attribute key owned by this integration
+
+#### Scenario: Attribute absent while the policy is disabled
+
+- **GIVEN** a thermostat whose switch is off
+- **WHEN** its state is read
+- **THEN** no trace of this integration is published
+
+#### Scenario: Trace does not impersonate the thermostat integration
+
+- **WHEN** the trace is published
+- **THEN** it is carried under a key of this integration
+- **AND** it does not reuse or emulate a key of the thermostat integration
+
+### Requirement: Overview widget shows real verdicts
+
+The integration SHALL contribute a widget on the thermostat overview showing the recent
+decisions of that thermostat, visible only for a thermostat where the policy is enabled, and
+SHALL show a missing value explicitly rather than an invented one.
+
+#### Scenario: Widget visible when the policy is enabled
+
+- **GIVEN** a compatible thermostat whose switch is on
+- **WHEN** the overview of that thermostat is displayed
+- **THEN** the widget of this integration is shown
+
+#### Scenario: Widget hidden when the policy is disabled
+
+- **GIVEN** a compatible thermostat whose switch is off
+- **WHEN** the overview of that thermostat is displayed
+- **THEN** the widget of this integration is not shown
+
+#### Scenario: Missing data is shown as missing
+
+- **GIVEN** a thermostat with no recorded decision
+- **WHEN** the widget is shown
+- **THEN** it displays an explicit empty state
+- **AND** it does not display a zero or a fabricated value
+
+### Requirement: Widget survives the absence of the dashboard
+
+The widget contribution SHALL be declared only when the dashboard is present, and its absence
+SHALL NOT affect the policy, the switch or the configuration.
+
+#### Scenario: Dashboard installed later
+
+- **GIVEN** the integration installed without the dashboard
+- **WHEN** the dashboard is installed and the integration is set up again
+- **THEN** the contribution is declared
+- **AND** the policy keeps working as before
+
+#### Scenario: No declaration without the dashboard
+
+- **GIVEN** the dashboard is absent
+- **WHEN** the integration is set up
+- **THEN** no contribution is declared
+- **AND** no error is logged for that absence alone
+
+### Requirement: Declared contributions are removed cleanly
+
+The contributions declared to the dashboard SHALL be removed when the integration is unloaded,
+and SHALL be declared again on a reload without duplication.
+
+#### Scenario: Unload removes the contribution
+
+- **WHEN** the integration is unloaded
+- **THEN** its contribution is no longer declared
+
+#### Scenario: Reload declares it once
+
+- **WHEN** the integration is reloaded
+- **THEN** its contribution is declared exactly once

@@ -1,0 +1,121 @@
+# Proposal
+
+## Why
+
+Versatile Thermostat currently owns the "follow underlying temp change" policy inside its
+core: the 5 s debounce, the 15 s post-OFF window, the shared budget of 3 induced commands,
+the echo detection and the HVAC-mode adoption are hard-coded in `thermostat_climate.py`,
+`underlyings.py` and `switch.py`. The core study
+(`follow-underlying-extraction-study.md`) concluded that this policy must leave the core and
+that the core must keep only the effective-state calculation, the protections and the device
+dispatch.
+
+The four generic contracts needed for that move are already published in `vtherm_api` 0.14.1
+and already consumed by the core (external demand, underlying observation, external command,
+induced-command report, bounded preset-expiration hold). What is missing is the plugin that
+owns the policy. This change creates it, as an independent HACS integration named
+`vtherm_follow_device_changes`, testable while the core keeps its own implementation and
+designed so that nothing in it depends on that implementation remaining present.
+
+The core constants were never configurable and their interaction was never observable. Since
+the policy moves out of the core, they become real settings, and the plugin can show what
+those settings do before they are saved instead of leaving users to guess.
+
+## What Changes
+
+**BREAKING (user-visible, accepted):** the follow switch moves from the core integration to
+this plugin. It changes platform ownership while keeping its `entity_id`, so existing
+automations keep working unchanged. A thermostat whose switch was on keeps its restored
+state; a thermostat that never had one gets it off. Until the core release removes its own
+switch, both entities exist; the core one must be off on the test and user installations,
+which is an installation constraint, not a code guard shipped by this plugin.
+
+**New integration** `vtherm_follow_device_changes`, a HACS-published Home Assistant custom
+component with a config flow and two entry shapes:
+
+- one **global** entry, created automatically on first install, holding installation-wide
+  defaults;
+- optional **dedicated** entries, one per thermostat, that fully replace the global values
+  for that thermostat (no partial inheritance).
+
+Resolution is `dedicated` → `global` → built-in defaults, so an effective value always
+exists.
+
+**New settings.** Every constant the core hard-coded becomes a declared configuration field,
+validated by one shared field table consumed by the config flow, the options flow and the
+WebSocket write path:
+
+| Setting                          | Replaces                     | Default | Bounds                               |
+| -------------------------------- | ---------------------------- | ------- | ------------------------------------ |
+| `candidate_delay_sec`            | 5 s debounce                 | 5       | 1 – 30 (30 s is the core hold limit) |
+| `off_settle_delay_sec`           | 15 s post-OFF window         | 15      | 0 – 120                              |
+| `max_induced_commands`           | shared budget of 3           | 3       | 0 – 20                               |
+| `ambiguity_step_ratio`           | one-step ambiguity tolerance | 1       | 0 – 5                                |
+| `restart_candidate_on_duplicate` | duplicate silently ignored   | false   | —                                    |
+
+**New per-thermostat switch**, created for every `thermostat_over_climate` as soon as the
+integration is installed, attached to the VTherm device, off by default, restoring its state.
+It adopts the historical `entity_id` of the core switch through the entity registry rather
+than deriving it, so a rename inside Home Assistant is preserved.
+
+**New policy engine.** The plugin implements the follow rules on top of the published
+contracts: echo and ambiguity filtering against `last_sent_temperature`, real compiled-state
+transitions for HVAC modes, cross-underlying alignment, the post-OFF window from
+`last_off_sent_at`, a bounded debounce held against timed-preset expiration, and an
+after-send command budget. It never writes a core cache and never recalculates the effective
+state.
+
+**New dashboard contribution.** A configuration card in `vtherm_dashboard` (three settings per
+row, save and discard actions aligned to the right) and, at the bottom of that card, one
+fixed pedagogical scenario drawing, computed from the draft values: the equipment reports as
+upward arrows, the commands sent as downward arrows with the budget counter, and one verdict
+per event (`echo`, `delayed`, `applied`, `blocked`, `ambiguous`, `ceiling`).
+
+**New decision trace**, bounded in memory, published as an attribute of the thermostat so the
+overview widget can show the real verdicts. It is plugin data, not a resurrection of the core
+tracking diagnostics block.
+
+**Out of scope:** removing the policy from the core; migrating the historical switch state
+away from a core that still owns it; modifying `vtherm_dashboard` outside the plugin's own
+contributions; changing any `vtherm_api` contract.
+
+## Capabilities
+
+### New Capabilities
+
+- `follow-configuration`: the two-shape config entry model (global defaults, dedicated
+  override), the shared field table, the validation rules and the resolution order.
+- `follow-activation`: the per-thermostat switch, its eligibility, its device attachment, its
+  `entity_id` adoption from the registry, its restore behaviour and its per-thermostat
+  enablement gate over the configuration.
+- `follow-policy`: the decision rules applied to observed underlying changes — echo and
+  ambiguity filtering, mode and setpoint admission, the debounce, the post-OFF window, the
+  induced-command budget, intention rearming and timed-preset coordination.
+- `follow-observability`: the bounded decision trace, its publication as a thermostat
+  attribute, and the widget that shows real verdicts in the dashboard.
+- `follow-config-card`: the configuration card contributed to the dashboard — three settings per
+  row, save and discard actions aligned to the right — and the fixed pedagogical scenario drawn
+  at its bottom from the draft values, with its verdict vocabulary.
+
+### Modified Capabilities
+
+None: this repository holds no capability yet, and no existing spec changes.
+
+## Impact
+
+- **New code:** `custom_components/vtherm_follow_device_changes/` (config flow, config
+  store, field table, manager, factory, switch platform, decision trace, WebSocket write
+  path, translations FR/EN) and `ui/` (TypeScript sources, build to `www/`).
+- **Dependencies:** `versatile_thermostat` (hard dependency, for the feature-manager factory),
+  `vtherm_api >= 0.14.1` (observation, demand, command report, external command, preset
+  hold), `http` and `vtherm_dashboard` in `after_dependencies` only.
+- **Home Assistant registries:** the plugin creates one entity per eligible thermostat and
+  **adopts** an existing `entity_id` — a registry mutation that must be idempotent and must
+  never take another entity's identifier.
+- **Core coupling:** the plugin only uses the public protocols. It reads no private core
+  attribute, and it keeps working when the core policy and its diagnostics block are removed.
+- **Dashboard:** one new `thermostat_config` seal and one `thermostat_widget`; the native
+  `core_sync_temp` widget is untouched, and this plugin does not depend on it.
+- **Tests:** new Python suite for the field table, the resolution, the switch identity and
+  the policy engine, plus a UI suite for the card, the scenario drawing and the computed
+  action alignment.
