@@ -1,0 +1,131 @@
+# Proposition
+
+> Traduction française de `proposal.md`. Le fichier canonique reste `proposal.md`
+> (référencé par `openspec validate` et par `design.md` / `tasks.md`).
+
+## Pourquoi
+
+Versatile Thermostat détient aujourd'hui la politique « suivre le changement de température de
+l'équipement » à l'intérieur de son core : le debounce de 5 s, la fenêtre de 15 s après un
+arrêt, le budget partagé de 3 commandes induites, la détection d'écho et l'adoption du mode
+HVAC sont codés en dur dans `thermostat_climate.py`, `underlyings.py` et `switch.py`. L'étude
+du core (`follow-underlying-extraction-study.md`) a conclu que cette politique doit quitter le
+core, et que le core ne doit conserver que le calcul de l'état effectif, les protections et la
+commande vers l'équipement.
+
+Les quatre contrats génériques nécessaires à ce déplacement sont déjà publiés dans `vtherm_api`
+0.14.1 et déjà consommés par le core (demande externe, observation d'équipement, commande
+externe, rapport de commande induite, suspension bornée de l'expiration de preset). Ce qui
+manque, c'est le plugin qui porte la politique. Ce changement le crée, sous la forme d'une
+intégration HACS autonome nommée `vtherm_follow_device_changes`, testable pendant que le core
+conserve sa propre implémentation, et conçue pour que rien en elle ne dépende de la présence
+de cette implémentation.
+
+Les constantes du core n'ont jamais été paramétrables et leur interaction n'a jamais été
+observable. Puisque la politique sort du core, elles deviennent de vrais réglages, et le plugin
+peut montrer ce que ces réglages produisent avant qu'ils soient enregistrés, au lieu de laisser
+l'utilisateur deviner.
+
+## Ce qui change
+
+**RUPTURE (visible pour l'utilisateur, acceptée) :** le switch de suivi passe de l'intégration
+core à ce plugin. Il change de plateforme propriétaire tout en conservant son `entity_id`, donc
+les automatisations existantes continuent de fonctionner sans modification. Un thermostat dont
+le switch était actif conserve son état restauré ; un thermostat qui n'en a jamais eu en reçoit
+un à l'arrêt. Tant que la version du core qui supprime son propre switch n'est pas publiée, les
+deux entités coexistent ; celui du core doit être désactivé sur les installations de test et
+utilisateur, ce qui est une contrainte d'installation et non une garde embarquée dans ce
+plugin.
+
+**Nouvelle intégration** `vtherm_follow_device_changes`, un composant personnalisé Home
+Assistant publié via HACS, avec un config flow et deux formes d'entrée :
+
+- une entrée **globale**, créée automatiquement à la première installation, portant les
+  valeurs par défaut de l'installation ;
+- des entrées **dédiées** optionnelles, une par thermostat, qui remplacent intégralement les
+  valeurs globales pour ce thermostat (aucun héritage partiel).
+
+La résolution est `dédiée` → `globale` → valeurs par défaut internes, de sorte qu'une valeur
+effective existe toujours.
+
+**Nouveaux réglages.** Chaque constante codée en dur dans le core devient un champ de
+configuration déclaré, validé par une table de champs unique consommée par le config flow, le
+flux d'options et le chemin d'écriture WebSocket :
+
+| Réglage                          | Remplace                       | Défaut | Bornes                                 |
+| -------------------------------- | ------------------------------ | ------ | -------------------------------------- |
+| `candidate_delay_sec`            | debounce de 5 s                | 5      | 1 – 30 (30 s = limite du hold du core) |
+| `off_settle_delay_sec`           | fenêtre de 15 s après arrêt    | 15     | 0 – 120                                |
+| `max_induced_commands`           | budget partagé de 3            | 3      | 0 – 20                                 |
+| `ambiguity_step_ratio`           | tolérance d'ambiguïté d'un pas | 1      | 0 – 5                                  |
+| `restart_candidate_on_duplicate` | doublon ignoré silencieusement | false  | —                                      |
+
+**Nouveau switch par thermostat**, créé pour chaque `thermostat_over_climate` dès que
+l'intégration est installée, rattaché à l'appareil du VTherm, à l'arrêt par défaut, et
+restaurant son état. Il adopte l'`entity_id` historique du switch du core via le registre des
+entités plutôt que de le recalculer, ce qui préserve un renommage effectué dans Home Assistant.
+
+**Nouveau moteur de politique.** Le plugin implémente les règles de suivi au-dessus des
+contrats publiés : filtrage d'écho et d'ambiguïté sur `last_sent_temperature`, transitions
+réellement compilées pour les modes HVAC, alignement entre équipements, fenêtre post-arrêt
+calculée depuis `last_off_sent_at`, debounce borné et protégé contre l'expiration de preset, et
+budget de commandes compté après envoi. Il n'écrit jamais dans un cache du core et ne recalcule
+jamais l'état effectif.
+
+**Nouvelle contribution au dashboard.** Une carte de configuration dans `vtherm_dashboard`
+(trois réglages par ligne, actions d'enregistrement et d'annulation alignées à droite) et, en
+bas de cette carte, un schéma pédagogique figé, calculé à partir des valeurs du brouillon : les
+remontées de l'équipement en flèches montantes, les commandes envoyées en flèches descendantes
+avec le compteur de budget, et un verdict par événement (`echo`, `delayed`, `applied`,
+`blocked`, `ambiguous`, `ceiling`).
+
+**Nouvelle trace de décision**, bornée en mémoire, publiée comme attribut du thermostat pour que
+le widget d'aperçu montre les verdicts réels. Ce sont des données du plugin, et non une
+résurrection du bloc de diagnostic de suivi du core.
+
+**Hors périmètre :** retirer la politique du core ; migrer l'état historique du switch depuis un
+core qui le détient encore ; modifier `vtherm_dashboard` en dehors des contributions propres au
+plugin ; changer un contrat `vtherm_api`.
+
+## Capacités
+
+### Nouvelles capacités
+
+- `follow-configuration` : le modèle d'entrée à deux formes (défauts globaux, surcharge dédiée),
+  la table de champs partagée, les règles de validation et l'ordre de résolution.
+- `follow-activation` : le switch par thermostat, son éligibilité, son rattachement à
+  l'appareil, son adoption de l'`entity_id` depuis le registre, son comportement de restauration
+  et sa fonction de portillon d'activation par thermostat au-dessus de la configuration.
+- `follow-policy` : les règles de décision appliquées aux changements observés sur les
+  équipements — filtrage d'écho et d'ambiguïté, admission des modes et des consignes, le
+  debounce, la fenêtre post-arrêt, le budget de commandes induites, le réarmement de l'intention
+  et la coordination avec le preset temporisé.
+- `follow-observability` : la trace de décision bornée, sa publication comme attribut du
+  thermostat, et le widget qui montre les verdicts réels dans le dashboard.
+- `follow-config-card` : la carte de configuration contribuée au dashboard — trois réglages par
+  ligne, actions d'enregistrement et d'annulation alignées à droite — et le schéma pédagogique
+  figé dessiné en son bas à partir des valeurs du brouillon, avec son vocabulaire de verdicts.
+
+### Capacités modifiées
+
+Aucune : ce dépôt ne contient encore aucune capacité, et aucune spec existante ne change.
+
+## Impact
+
+- **Nouveau code :** `custom_components/vtherm_follow_device_changes/` (config flow, store de
+  configuration, table de champs, manager, factory, plateforme switch, trace de décision, chemin
+  d'écriture WebSocket, traductions FR/EN) et `ui/` (sources TypeScript, build vers `www/`).
+- **Dépendances :** `versatile_thermostat` (dépendance dure, pour la factory de feature manager),
+  `vtherm_api >= 0.14.1` (observation, demande, rapport de commande, commande externe,
+  suspension de preset), `http` et `vtherm_dashboard` uniquement en `after_dependencies`.
+- **Registres Home Assistant :** le plugin crée une entité par thermostat éligible et **adopte**
+  un `entity_id` existant — une mutation de registre qui doit être idempotente et ne doit jamais
+  prendre l'identifiant d'une autre entité.
+- **Couplage au core :** le plugin n'utilise que les protocoles publics. Il ne lit aucun attribut
+  privé du core et continue de fonctionner quand la politique du core et son bloc de diagnostic
+  sont supprimés.
+- **Dashboard :** une nouvelle contribution `thermostat_config` et un `thermostat_widget` ; le
+  widget natif `core_sync_temp` n'est pas touché, et ce plugin n'en dépend pas.
+- **Tests :** nouvelle suite Python pour la table de champs, la résolution, l'identité du switch
+  et le moteur de politique, plus une suite UI pour la carte, le schéma de scénario et
+  l'alignement calculé des actions.
