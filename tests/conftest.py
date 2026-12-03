@@ -22,6 +22,7 @@ import importlib
 import sys
 import types
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -369,6 +370,7 @@ def _install_homeassistant_stubs() -> None:
             entry.entry_id = f"entry-{self._next_id}"
             self._next_id += 1
             self._entries[entry.entry_id] = entry
+            async_dispatcher_send(self._hass, "config_entry_changed", "added", entry)
             return _EntrySetup(self._hass, entry)
 
         def async_entries_for_unique_id(self, domain: str, unique_id: str) -> list[Any]:
@@ -392,10 +394,20 @@ def _install_homeassistant_stubs() -> None:
                 entry.options = dict(options)
             for key, value in changes.items():
                 setattr(entry, key, value)
+            async_dispatcher_send(self._hass, "config_entry_changed", "updated", entry)
             return entry
 
         def async_remove(self, entry_id: str) -> Any:
-            return self._entries.pop(entry_id, None)
+            entry = self._entries.pop(entry_id)
+            async_dispatcher_send(self._hass, "config_entry_changed", "removed", entry)
+
+            class Removal:
+                def __await__(self):
+                    async def result():
+                        return {"require_restart": False}
+                    return result().__await__()
+
+            return Removal()
 
         async def async_forward_entry_setups(
             self, entry: Any, platforms: tuple[str, ...] | list[str]
@@ -1143,8 +1155,12 @@ def _install_homeassistant_stubs() -> None:
 
         @staticmethod
         def require_admin(func: Callable) -> Callable:
-            """Pass through: the admin check is the core's concern, not the test's."""
-            return func
+            @wraps(func)
+            def authorize(hass, connection, msg):
+                if not getattr(getattr(connection, "user", None), "is_admin", False):
+                    raise PermissionError("Administrator required")
+                return func(hass, connection, msg)
+            return authorize
 
         @staticmethod
         def async_response(func: Callable) -> Callable:
@@ -1187,6 +1203,12 @@ def _install_homeassistant_stubs() -> None:
     # -- homeassistant.config_entries ------------------------------------
     config_entries_module = _module("homeassistant.config_entries")
 
+    class ConfigEntryState:
+        LOADED = _EnumLike("LOADED")
+        SETUP_ERROR = _EnumLike("SETUP_ERROR")
+
+    config_entries_module.ConfigEntryState = ConfigEntryState
+
     class ConfigEntry:
         """Config entry stub: data, options and state only."""
 
@@ -1220,7 +1242,7 @@ def _install_homeassistant_stubs() -> None:
             self._on_unload: list[Any] = []
             #: Update listeners registered through ``add_update_listener``.
             self.update_listeners: list[Any] = []
-            self.state = _EnumLike("LOADED")
+            self.state = ConfigEntryState.LOADED
             self.runtime_data = None
 
         def async_on_unload(self, func: Any) -> Any:
@@ -1361,6 +1383,10 @@ def _install_homeassistant_stubs() -> None:
             return {"type": "form", "step_id": step_id, **kwargs}
 
     config_entries_module.ConfigEntry = ConfigEntry
+    config_entries_module.ConfigEntryChange = types.SimpleNamespace(
+        ADDED="added", UPDATED="updated", REMOVED="removed"
+    )
+    config_entries_module.SIGNAL_CONFIG_ENTRY_CHANGED = "config_entry_changed"
     config_entries_module.ConfigFlow = ConfigFlow
     config_entries_module.OptionsFlow = OptionsFlow
     config_entries_module.AbortFlow = AbortFlow

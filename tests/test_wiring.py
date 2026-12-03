@@ -261,22 +261,19 @@ async def test_a_reload_declares_the_contribution_once(
     assert _ui_plugin_ids(hass) == [module.DOMAIN], "the declaration was duplicated"
 
 
-async def test_a_duplicate_static_path_registration_is_survived(
+async def test_a_failed_static_path_does_not_publish_a_broken_plugin(
     hass: Any, make_entry: Any, module: Any
 ) -> None:
-    """A path already served by a previous instance does not fail the setup.
-
-    A reload after an unload finds the route still served — Home Assistant has no
-    API to unregister a static path — so the registration must be allowed to fail
-    without taking the setup down with it.
-    """
+    """Keep policy setup working, and retry UI registration on the next setup."""
     hass.config.components = {DASHBOARD_DOMAIN}
-    hass.http.raise_on_register = RuntimeError("Static path already registered")
+    hass.http.raise_on_register = RuntimeError("Cannot serve this route")
 
     assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
 
-    # The declaration still happens: the served file is the previous one, but it
-    # is the same file, so the contribution is not lost with the route.
+    assert _ui_plugin_ids(hass) == []
+    assert hass.data[config_store.DOMAIN].get(DATA_STATIC_PATH_REGISTERED) is None
+    hass.http.raise_on_register = None
+    assert await module.async_setup(hass, {}) is True
     assert _ui_plugin_ids(hass) == [module.DOMAIN]
     assert config_store.get_global_entry(hass) is not None
 
@@ -352,15 +349,10 @@ async def test_a_dedicated_unload_keeps_the_contribution_alive(
     assert hass.data[config_store.DOMAIN].get(DATA_UI_PLUGIN_REGISTERED) is True
 
 
-async def test_unload_forgets_the_static_path_flag(
+async def test_unload_preserves_the_registered_static_path(
     hass: Any, make_entry: Any, module: Any
 ) -> None:
-    """The flag is cleared on unload, so a reload tries the registration again.
-
-    The route cannot be unregistered, so the flag is the only record of a
-    registration this instance made. Leaving it set would make the reload skip
-    the registration and serve whatever the previous instance left.
-    """
+    """The route survives unload and is not registered again."""
     hass.config.components = {DASHBOARD_DOMAIN}
     entry = _dedicated_entry(make_entry)
     assert await module.async_setup_entry(hass, entry) is True
@@ -370,7 +362,7 @@ async def test_unload_forgets_the_static_path_flag(
     assert await module.async_unload_entry(hass, entry) is True
     assert await module.async_unload_entry(hass, global_entry) is True
 
-    assert hass.data[config_store.DOMAIN].get(DATA_STATIC_PATH_REGISTERED) is None
+    assert hass.data[config_store.DOMAIN].get(DATA_STATIC_PATH_REGISTERED) is True
 
 
 async def test_a_reload_declares_the_contribution_again(

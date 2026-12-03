@@ -17,6 +17,12 @@ import { PLUGIN_ID, TRACE_ATTRIBUTE } from "../src/keys.js";
 import "../src/widget.js";
 
 const THERMOSTAT = "climate.living_room";
+const ENTRY_ID = "vt-entry-living-room";
+
+function registerThermostat(host: ReturnType<typeof createFakeHost>) {
+    host.hass.setDevice({ id: "vt-device", identifiers: [["versatile_thermostat", ENTRY_ID]] });
+    host.hass.setEntity({ entity_id: THERMOSTAT, device_id: "vt-device", platform: "versatile_thermostat" });
+}
 
 /** A decision as the integration serializes it. */
 function entry(at: string, verdict: string, value: unknown = 20.5) {
@@ -35,11 +41,12 @@ async function renderWidget(
     language = "en",
 ): Promise<HTMLElement> {
     const host = createFakeHost();
+    registerThermostat(host);
     host.hass.setLanguage(language);
     host.hass.setState(THERMOSTAT, "heat", attributes);
     const element = document.createElement("vtherm-follow-device-changes-widget");
     (element as HTMLElement & { hass?: unknown }).hass = host.hass;
-    (element as HTMLElement & { thermostatId?: string }).thermostatId = THERMOSTAT;
+    Object.assign(element, { thermostatId: ENTRY_ID, narrow: false, language: "1" });
     document.body.append(element);
     await (element as HTMLElement & { updateComplete?: Promise<unknown> }).updateComplete;
     return element;
@@ -51,9 +58,10 @@ function contextOf(
     attributes: Readonly<Record<string, unknown>>,
 ): ThermostatVisibilityContext {
     host.hass.setState(THERMOSTAT, "heat", attributes);
+    registerThermostat(host);
     return {
         hass: host.hass,
-        thermostatId: THERMOSTAT,
+        thermostatId: ENTRY_ID,
         thermostatType: "over_climate",
         values: {},
         centralValues: {},
@@ -77,6 +85,31 @@ async function freshHost() {
 }
 
 describe("visibility", () => {
+    it("does not confuse climate ID, unavailable state or a non-list trace with a live entry", async () => {
+        const host = await freshHost();
+        const entries = host.resolved("thermostat_widget");
+        const context = contextOf(host, { [TRACE_ATTRIBUTE]: [] });
+        expect(host.visible(entries, { ...context, thermostatId: THERMOSTAT })).toHaveLength(0);
+        host.hass.setState(THERMOSTAT, "unavailable", { [TRACE_ATTRIBUTE]: [] });
+        expect(host.visible(entries, context)).toHaveLength(0);
+        host.hass.setState(THERMOSTAT, "heat", { [TRACE_ATTRIBUTE]: null });
+        expect(host.visible(entries, context)).toHaveLength(0);
+    });
+
+    it("updates trace and language on host assignment, without a nested card", async () => {
+        const element = await renderWidget({ [TRACE_ATTRIBUTE]: [] });
+        const replacement = createFakeHost();
+        registerThermostat(replacement);
+        replacement.hass.setLanguage("fr");
+        replacement.hass.setState(THERMOSTAT, "heat", {
+            [TRACE_ATTRIBUTE]: [entry("2026-01-01T10:00:00Z", "applied")],
+        });
+        Object.assign(element, { hass: replacement.hass, language: "2" });
+        await (element as HTMLElement & { updateComplete: Promise<unknown> }).updateComplete;
+        expect(element.shadowRoot?.querySelector("ha-card")).toBeNull();
+        expect(element.shadowRoot?.querySelector("tbody")).not.toBeNull();
+        expect(element.shadowRoot?.textContent).toContain(fr["verdict.applied"]);
+    });
     it("is hidden when the trace attribute is absent", async () => {
         const host = await freshHost();
         const entries = host.resolved("thermostat_widget");

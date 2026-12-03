@@ -171,6 +171,15 @@ form, a drawing replays what the current values would do to a set of sample
 reports — drawn from the values only, never from a recorded history, so it is the
 same drawing on a thermostat that has never decided anything.
 
+On a thermostat's page, inherited central values are read-only. **Use dedicated
+settings** copies the current central values without changing how the thermostat
+behaves. **Return to central settings** asks for confirmation, deletes only
+that thermostat's dedicated settings, and applies the current central values.
+These scope actions take effect immediately, independently of Save and Discard.
+They do not change the follow switch. Only Home Assistant administrators can
+read or change these settings through the dashboard. If a change is saved but
+cannot be applied to a running thermostat, the card reports that separately.
+
 The same card is also offered in the **central configuration** of the dashboard,
 under *Optional features*, next to the pages of the sibling plugins. That page
 belongs to the installation rather than to a thermostat: it reads and writes the

@@ -12,7 +12,7 @@
  * not the thermostat's core options: they live in the plugin's entries, and a
  * write carries a *scope* — dedicated to this thermostat, or installation-wide —
  * that the dashboard knows nothing about. So the card declares
- * `save_actions: "component"` and owns its save bar, talking to the two commands
+ * `save_actions: "component"` and owns its save bar, talking to the commands
  * `websocket.py` registers.
  *
  * Three behaviours are the substance of the card, and each is a requirement:
@@ -32,13 +32,15 @@
  */
 
 import { html, nothing, css, type PropertyValues, type TemplateResult } from "lit";
-import { customElement, property, state } from "lit/decorators.js";
+import { property, state } from "lit/decorators.js";
+import { ensureHaControls } from "@vtherm/dashboard-sdk";
 
 import { defineElement, FollowElement } from "./base.js";
 import {
     SCOPE_DEDICATED,
     SCOPE_DEFAULTS,
     SCOPE_GLOBAL,
+    changeScope,
     errorCodeOf,
     readConfig,
     saveConfig,
@@ -47,9 +49,9 @@ import {
 } from "./config-api.js";
 import { selectorFor } from "./fields.js";
 import { formatNumber } from "./format.js";
-import { CONFIG_TIMEOUT_MS, HOLD_LIMIT_SEC, isScope, type Scope } from "./keys.js";
+import { HOLD_LIMIT_SEC, KIND_BOOLEAN, isScope, type Scope } from "./keys.js";
 import { computeScenario } from "./scenario.js";
-import { scenarioDiagram } from "./scenario-diagram.js";
+import { scenarioDiagram, scenarioStyles } from "./scenario-diagram.js";
 import type { MessageKey } from "./translations.js";
 
 /** The kind of feedback shown above the action row. */
@@ -112,15 +114,37 @@ export class FollowConfigCard extends FollowElement {
     @state() private loaded = false;
 
     /** The thermostat the current state belongs to, to detect a switch. */
-    private loadedFor?: string;
+    private loadedFor: string | undefined;
+    private requestVersion = 0;
+    private hadHass = false;
+    @state() private selectorsReady = false;
+
+    override connectedCallback(): void {
+        super.connectedCallback();
+        this.requestUpdate();
+        void ensureHaControls().then(() => {
+            if (this.isConnected) this.selectorsReady = customElements.get("ha-selector") !== undefined;
+        });
+    }
+
+    override disconnectedCallback(): void {
+        super.disconnectedCallback();
+        this.requestVersion++;
+        this.loadedFor = undefined;
+    }
+
+    protected get isCentral(): boolean {
+        return false;
+    }
 
     override willUpdate(changed: PropertyValues): void {
         super.willUpdate(changed);
         this.syncLanguage();
         // The dashboard can reuse one element for another thermostat; the state
         // must not survive that, or the card would show the previous values.
-        if (this.thermostatId !== this.loadedFor) {
+        if (this.thermostatId !== this.loadedFor || (!this.hadHass && this.hass !== undefined)) {
             this.loadedFor = this.thermostatId;
+            this.hadHass = this.hass !== undefined;
             this.resetState();
             void this.load();
         }
@@ -155,6 +179,7 @@ export class FollowConfigCard extends FollowElement {
                 <div class="card-content">
                     <h3 class="title">${this.t("contribution.card.title")}</h3>
                     <p class="scope">${this.scopeText()}</p>
+                    ${this.renderScopeAction()}
 
                     <div class="fields">
                         ${this.effective.fields.map((field) => this.field(field))}
@@ -164,7 +189,7 @@ export class FollowConfigCard extends FollowElement {
                         <h4 class="scenario-title">${this.t("scenario.title")}</h4>
                         ${scenarioDiagram({
                             scenario: scenario.scenario,
-                            language: this.language,
+                            language: this.locale,
                             unit: this.temperatureUnit(),
                             examples: scenario.examples,
                             t: (key, params) => this.t(key, params),
@@ -174,13 +199,12 @@ export class FollowConfigCard extends FollowElement {
                     ${this.feedbackText()}
 
                     <div class="card-actions">
-                        ${this.dirty ? html`<button class="danger" @click=${this.discard}>${this.t("config.reset_draft")}</button>` : nothing}
                         <button ?disabled=${!this.dirty || this.saving} @click=${this.discard}>
                             ${this.t("config.discard")}
                         </button>
                         <button
                             class="primary"
-                            ?disabled=${!this.dirty || this.saving}
+                            ?disabled=${!this.dirty || this.saving || this.readOnly}
                             @click=${this.save}
                         >
                             ${this.saving ? this.t("config.saving") : this.t("config.save")}
@@ -220,17 +244,6 @@ export class FollowConfigCard extends FollowElement {
         return Object.keys(this.changes).length > 0;
     }
 
-    /**
-     * Whether the card is the page of the central configuration.
-     *
-     * The dashboard gives no thermostat identifier to a `general_config`
-     * contribution, so an empty one *is* the central mode — there is nothing
-     * else it could mean.
-     */
-    private get isCentral(): boolean {
-        return this.thermostatId === "";
-    }
-
     /** The thermostat to name in a command, or `undefined` for the global entry. */
     private get targetThermostat(): string | undefined {
         return this.isCentral ? undefined : this.thermostatId;
@@ -238,7 +251,42 @@ export class FollowConfigCard extends FollowElement {
 
     /** Whether the card is read-only, because nothing owns the values yet. */
     private get readOnly(): boolean {
-        return this.effective?.scope === SCOPE_DEFAULTS && this.effective.entryId == null;
+        return this.effective?.entryId == null ||
+            this.effective.scope !== (this.isCentral ? SCOPE_GLOBAL : SCOPE_DEDICATED);
+    }
+
+    private renderScopeAction(): TemplateResult | typeof nothing {
+        if (this.isCentral || this.effective?.entryId == null) return nothing;
+        const dedicated = this.effective.scope === SCOPE_DEDICATED;
+        return html`<button class="scope-action" ?disabled=${this.saving} @click=${this.toggleScope}>
+            ${this.t(dedicated ? "config.use_central" : "config.personalize")}
+        </button>`;
+    }
+
+    private async toggleScope(): Promise<void> {
+        const current = this.effective;
+        const hass = this.hass;
+        const thermostat = this.targetThermostat;
+        if (this.saving || !hass || !thermostat || current?.entryId == null ||
+            current.scope === SCOPE_DEFAULTS) return;
+        const target = current.scope === SCOPE_DEDICATED ? SCOPE_GLOBAL : SCOPE_DEDICATED;
+        if (target === SCOPE_GLOBAL &&
+            !window.confirm(this.t(this.dirty ? "config.confirm_central_dirty" : "config.confirm_central"))) return;
+        const request = ++this.requestVersion;
+        this.saving = true;
+        this.feedback = undefined;
+        try {
+            const answer = await changeScope(hass, thermostat, current.scope, current.entryId, target);
+            if (!this.isCurrent(request, thermostat)) return;
+            this.effective = answer;
+            this.edits = {};
+            this.fieldErrors = {};
+            this.showMutationResult(answer.applied);
+        } catch (error) {
+            if (this.isCurrent(request, thermostat)) this.showFailure(error);
+        } finally {
+            if (this.isCurrent(request, thermostat)) this.saving = false;
+        }
     }
 
     /** The text describing where the effective values come from. */
@@ -278,15 +326,17 @@ export class FollowConfigCard extends FollowElement {
                 data-incomplete=${incomplete ? "true" : "false"}
                 data-error=${error === undefined ? "false" : "true"}
             >
-                <ha-selector
+                ${this.selectorsReady || customElements.get("ha-selector") !== undefined ? html`<ha-selector
                     .hass=${this.hass}
                     .selector=${selectorFor(field)}
                     .value=${value}
                     .label=${label}
-                    .disabled=${this.readOnly}
-                    @value-changed=${(event: CustomEvent<{ value: unknown }>) =>
-                        this.onFieldChanged(key, event.detail.value)}
-                ></ha-selector>
+                    .disabled=${this.readOnly || this.saving}
+                    @value-changed=${(event: CustomEvent<{ value: unknown }>) => {
+                        event.stopPropagation();
+                        this.onFieldChanged(key, event.detail.value);
+                    }}
+                ></ha-selector>` : this.fallbackField(field, label, value)}
                 <p class="helper">${this.fieldHelper(key)}</p>
                 ${
                     error === undefined
@@ -296,10 +346,11 @@ export class FollowConfigCard extends FollowElement {
                 ${
                     overLimit
                         ? html`<p class="warning">
-                              ${this.t("scenario.hold_limit", { limit: formatNumber(HOLD_LIMIT_SEC, this.language, 0) })}
+                              ${this.t("scenario.hold_limit", { limit: formatNumber(HOLD_LIMIT_SEC, this.locale, 0) })}
                           </p>`
                         : nothing
                 }
+
                 ${
                     incomplete
                         ? html`<p class="warning">${this.t("config.incomplete")}</p>`
@@ -307,6 +358,23 @@ export class FollowConfigCard extends FollowElement {
                 }
             </div>
         `;
+    }
+
+    private fallbackField(field: FieldPayload, label: string, value: unknown): TemplateResult {
+        return field.kind === KIND_BOOLEAN
+            ? html`<label class="fallback">${label}<input type="checkbox" .checked=${value === true}
+                    ?disabled=${this.readOnly || this.saving} @change=${(event: Event) => {
+                        event.stopPropagation();
+                        if (event.currentTarget instanceof HTMLInputElement)
+                            this.onFieldChanged(field.key, event.currentTarget.checked);
+                    }} /></label>`
+            : html`<label class="fallback">${label}<input type="number" .value=${value == null ? "" : String(value)}
+                    min=${field.min ?? nothing} max=${field.max ?? nothing} step=${field.step ?? 1}
+                    ?disabled=${this.readOnly || this.saving} @input=${(event: Event) => {
+                        event.stopPropagation();
+                        if (event.currentTarget instanceof HTMLInputElement)
+                            this.onFieldChanged(field.key, event.currentTarget.value === "" ? "" : event.currentTarget.valueAsNumber);
+                    }} /></label>`;
     }
 
     /** The label of a field, from the catalogue. */
@@ -327,6 +395,10 @@ export class FollowConfigCard extends FollowElement {
             "out_of_range",
             "invalid_values",
             "no_config_entry",
+            "invalid_target",
+            "stale_config",
+            "scope_change_failed",
+            "unauthorized",
             "timeout",
         ];
         return known.includes(code)
@@ -356,7 +428,7 @@ export class FollowConfigCard extends FollowElement {
      * simply no longer part of the payload.
      */
     private onFieldChanged(key: string, value: unknown): void {
-        if (this.readOnly) {
+        if (this.readOnly || this.saving) {
             // Nothing owns these values yet, so there is nothing to write them
             // to: accepting the edit would offer a save that cannot happen.
             return;
@@ -373,6 +445,7 @@ export class FollowConfigCard extends FollowElement {
 
     /** Discard every edit, restoring the effective values. */
     private discard(): void {
+        if (this.saving) return;
         this.edits = {};
         this.fieldErrors = {};
         this.feedback = {
@@ -385,18 +458,24 @@ export class FollowConfigCard extends FollowElement {
     /** Write the changed fields only. */
     private async save(): Promise<void> {
         const changes = this.changes;
-        if (Object.keys(changes).length === 0 || this.saving) {
+        const hass = this.hass;
+        const current = this.effective;
+        const target = this.targetThermostat;
+        if (Object.keys(changes).length === 0 || this.saving || this.readOnly ||
+            !hass || current?.entryId == null || current.scope === SCOPE_DEFAULTS) {
             return;
         }
+        const request = ++this.requestVersion;
         this.saving = true;
         this.feedback = undefined;
         try {
-            const answer = await saveConfig(this.hass!, this.targetThermostat, changes);
+            const answer = await saveConfig(hass, target, current.scope, current.entryId, changes);
+            if (!this.isCurrent(request, target)) return;
             if (answer.saved) {
                 this.effective = answer;
                 this.edits = {};
                 this.fieldErrors = {};
-                this.feedback = { kind: "success", text: this.t("config.saved") };
+                this.showMutationResult(answer.applied);
             } else {
                 // A refusal keeps the draft: nothing the user typed is lost, and
                 // the fault is shown next to the field the server named.
@@ -405,14 +484,24 @@ export class FollowConfigCard extends FollowElement {
                 this.feedback = { kind: "error", text: this.t("error.invalid_values") };
             }
         } catch (error) {
-            const code = errorCodeOf(error);
-            this.feedback = {
-                kind: "error",
-                text: code === undefined ? this.t("error.unknown") : this.errorText(code),
-            };
+            if (this.isCurrent(request, target)) this.showFailure(error);
         } finally {
-            this.saving = false;
+            if (this.isCurrent(request, target)) this.saving = false;
         }
+    }
+
+    private isCurrent(request: number, target: string | undefined): boolean {
+        return this.isConnected && request === this.requestVersion && target === this.targetThermostat;
+    }
+
+    private showMutationResult(applied: boolean): void {
+        this.feedback = applied
+            ? { kind: "success", text: this.t("config.saved") }
+            : { kind: "warning", text: this.t("config.not_applied") };
+    }
+
+    private showFailure(error: unknown): void {
+        this.feedback = { kind: "error", text: this.errorText(errorCodeOf(error) ?? "") };
     }
 
     /**
@@ -432,6 +521,8 @@ export class FollowConfigCard extends FollowElement {
      * central configuration asks for the global entry.
      */
     private async load(): Promise<void> {
+        const request = ++this.requestVersion;
+        const target = this.targetThermostat;
         this.loaded = false;
         this.loadError = undefined;
         try {
@@ -439,13 +530,19 @@ export class FollowConfigCard extends FollowElement {
                 this.loadError = this.t("error.unknown");
                 return;
             }
-            this.effective = await readConfig(this.hass, this.targetThermostat);
+            if (!this.isCentral && !target) {
+                this.loadError = this.errorText("invalid_target");
+                return;
+            }
+            const answer = await readConfig(this.hass, target);
+            if (this.isCurrent(request, target)) this.effective = answer;
         } catch (error) {
+            if (!this.isCurrent(request, target)) return;
             const code = errorCodeOf(error);
             this.loadError =
                 code === undefined ? this.t("error.unknown") : this.errorText(code);
         } finally {
-            this.loaded = true;
+            if (this.isCurrent(request, target)) this.loaded = true;
         }
     }
 
@@ -468,7 +565,7 @@ export class FollowConfigCard extends FollowElement {
         this.loaded = false;
     }
 
-    static override styles = stylesOf();
+    static override styles = [stylesOf(), scenarioStyles];
 }
 
 /**
@@ -504,13 +601,15 @@ function stylesOf() {
             color: var(--secondary-text-color);
             font-size: 0.85rem;
         }
+        .scope-action { margin-bottom: 16px; }
+        .fallback { display: grid; gap: 4px; }
+        .fallback input { max-width: 100%; }
         .fields {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 12px 16px;
             /* A cell may not push the grid wider than the card: minmax(0, 1fr)
                lets a long selector shrink instead of clipping its own content. */
-            overflow: hidden;
         }
         .field {
             min-width: 0;
@@ -559,9 +658,6 @@ function stylesOf() {
             gap: 8px;
             margin-top: 16px;
         }
-        .card-actions .danger {
-            margin-right: auto;
-        }
         button {
             font: inherit;
             padding: 6px 14px;
@@ -595,7 +691,15 @@ function stylesOf() {
 declare global {
     interface HTMLElementTagNameMap {
         "vtherm-follow-device-changes-card": FollowConfigCard;
+        "vtherm-follow-device-changes-central-card": FollowCentralConfigCard;
+    }
+}
+
+export class FollowCentralConfigCard extends FollowConfigCard {
+    protected override get isCentral(): boolean {
+        return true;
     }
 }
 
 defineElement("vtherm-follow-device-changes-card", FollowConfigCard);
+defineElement("vtherm-follow-device-changes-central-card", FollowCentralConfigCard);

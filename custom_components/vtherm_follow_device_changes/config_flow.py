@@ -46,7 +46,6 @@ from homeassistant.helpers import selector
 from . import config_store, registry
 from .const import (
     CONF_TARGET_ENTITY,
-    CONF_TARGET_VTHERM,
     CONF_THERMOSTAT_TYPE,
     CONFIG_FIELDS,
     DEFAULT_OPTIONS,
@@ -310,10 +309,8 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
                     data_schema=build_options_schema({**user_input}),
                     errors=errors,
                 )
-            new_data = {**entry.data, **user_input}
-            if CONF_TARGET_VTHERM in entry.data:
-                new_data[CONF_TARGET_VTHERM] = entry.data[CONF_TARGET_VTHERM]
-            return self.async_update_reload_and_abort(entry, data=new_data, options={})
+            config_store.apply_values(self.hass, entry, user_input)
+            return self.async_abort(reason="reconfigure_successful")
 
         return self.async_show_form(
             step_id="reconfigure",

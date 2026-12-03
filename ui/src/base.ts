@@ -11,6 +11,7 @@
  */
 
 import { LitElement } from "lit";
+import { property } from "lit/decorators.js";
 import { translations, type MessageKey } from "./translations.js";
 import type { TranslationParams } from "@vtherm/dashboard-sdk";
 import type { Hass } from "@vtherm/dashboard-sdk";
@@ -18,10 +19,12 @@ import type { Hass } from "@vtherm/dashboard-sdk";
 /** The base of the elements of this plugin. */
 export abstract class FollowElement extends LitElement {
     /** The Home Assistant state, replaced on every change by the dashboard. */
-    hass?: Hass;
+    @property({ attribute: false }) hass?: Hass;
 
     /** Whether the dashboard is shown on a narrow screen. */
-    narrow = false;
+    @property({ type: Boolean }) narrow = false;
+
+    @property({ attribute: false }) language?: string;
 
     /**
      * The last language the catalogue was set to.
@@ -53,7 +56,7 @@ export abstract class FollowElement extends LitElement {
     }
 
     /** The language of the interface, for the `Intl` formatters. */
-    protected get language(): string | undefined {
+    protected get locale(): string | undefined {
         return this.hass?.language;
     }
 

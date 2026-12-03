@@ -400,6 +400,16 @@
 - [ ] 8.2 Load the integration on a test instance with the dashboard present, confirm the switch adopts its historical identifier, keeps its restored state, drives the policy, and that the card renders with the three-per-row grid, right-aligned actions and the drawing reacting to an unsaved edit — report this manual validation separately from the automated tests.
 - [x] 8.3 Verify the plugin behaves correctly with the core Follow feature's data absent: no error on setup, no read of the core switch, and no dependency on the removed dashboard tracking block.
 
+## 9. Dashboard audit corrections
+
+- [x] 9.1 Enforce administrator access, explicit target ownership and stale-write refusal; test central and dedicated writes and refusals under the command dispatcher.
+- [x] 9.2 Implement scope transitions and scoped runtime refresh on edit, add and removal; test two managers, change propagation and a runtime failure after persistence.
+- [x] 9.3 Implement and document the thermostat scope actions and form request isolation; test confirmation, navigation during reads, in-flight edits and Home Assistant control readiness.
+- [x] 9.4 Fix the diagram and widget against the public SDK and browser contracts; test actual SVG namespaces and theme styles, candidate replacement, entry identity and state/locale refresh.
+- [x] 9.5 Rebuild the distributable module with a new cache version; verify a byte-identical rebuild, full suites and the two-thermostat recipe in task 8.2 when an authorized instance is available.
+
+Verification: bundle version `0.1.1` rebuilt byte-for-byte; 267 Python and 102 UI tests passed, with TypeScript checking. Chromium loaded the shipped module with a simulated SDK host and verified the responsive SVG, theme colors, scope controls and widget refresh. A Home Assistant Core 2026.3.1 container verified the WebSocket round trip with two running managers and stubbed entry lifecycle handlers. No authorized dashboard instance was used; the end-to-end recipe in 8.2 remains open.
+
 ## Workflow follow-up
 
 - Archive the change after review approval.

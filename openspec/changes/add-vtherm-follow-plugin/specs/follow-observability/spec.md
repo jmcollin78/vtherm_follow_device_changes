@@ -93,6 +93,20 @@ SHALL show a missing value explicitly rather than an invented one.
 - **THEN** it displays an explicit empty state
 - **AND** it does not display a zero or a fabricated value
 
+#### Scenario: Dashboard entry identifier resolves to the thermostat state
+
+- **GIVEN** the dashboard provides the VTherm config-entry ID, not its climate entity ID
+- **WHEN** the widget is considered for that thermostat
+- **THEN** its visibility and content use the climate entity found through the VTherm device registry
+- **AND** absent registries or an unavailable thermostat do not produce a misleading empty trace
+
+#### Scenario: Trace and language refresh without remounting
+
+- **GIVEN** the widget is mounted in the dashboard's own widget frame
+- **WHEN** the trace or the interface language changes
+- **THEN** the widget updates without reloading the overview
+- **AND** the widget does not add a second card frame
+
 ### Requirement: Widget survives the absence of the dashboard
 
 The widget contribution SHALL be declared only when the dashboard is present, and its absence

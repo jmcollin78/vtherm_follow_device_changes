@@ -1,71 +1,52 @@
-"""The WebSocket configuration API of the plugin.
-
-The dashboard does not persist a third-party plugin's configuration and hands it no
-value, so the configuration card of this plugin reads and writes through two
-commands of its own:
-
-* :data:`const.WS_GET_CONFIG` returns the values a thermostat actually runs with,
-  where they come from (dedicated entry, global entry or built-in defaults) and the
-  declared field table the card draws. The card therefore carries no copy of the
-  settings: a bound changed in :mod:`const` reaches it without a rebuild;
-* :data:`const.WS_SAVE_CONFIG` writes a batch of values and reports **every faulty
-  field** in one answer, so the card marks all of them in a single round trip. A
-  refused batch writes nothing at all.
-
-Neither command holds the semantics of the configuration: both resolve, validate
-and write through :mod:`config_store`, and both describe the fields from
-:data:`const.CONFIG_FIELDS`, which the options form also consumes. One declaration,
-one behaviour.
-
-The commands are reserved to administrators. They write the configuration every
-thermostat of the installation runs with, which is an administrative act.
-"""
+"""Administrator commands to read, save and change the scope of follow settings."""
 
 from __future__ import annotations
 
+from asyncio import Lock
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
+from homeassistant.exceptions import HomeAssistantError
 from vtherm_api.log_collector import get_vtherm_logger
 
-from . import config_store
+from . import config_store, registry
 from .config_store import EffectiveConfig
 from .const import (
+    ATTR_WS_APPLIED,
     ATTR_WS_ENTRY_ID,
     ATTR_WS_ERRORS,
     ATTR_WS_FIELDS,
     ATTR_WS_SAVED,
     ATTR_WS_SCOPE,
+    ATTR_WS_TARGET_SCOPE,
     ATTR_WS_THERMOSTAT,
     ATTR_WS_VALUES,
     CONF_TARGET_VTHERM,
     CONFIG_FIELDS,
+    DATA_CONFIG_LOCK,
     DATA_WS_REGISTERED,
     DOMAIN,
+    ERR_INVALID_TARGET,
     ERR_NO_CONFIG_ENTRY,
+    ERR_SCOPE_CHANGE,
+    ERR_STALE_CONFIG,
+    SCOPE_DEDICATED,
+    SCOPE_GLOBAL,
+    THERMOSTAT_TYPE_CLIMATE,
+    VT_DOMAIN,
     WS_GET_CONFIG,
     WS_SAVE_CONFIG,
+    WS_SET_SCOPE,
     ConfigField,
 )
 
 _LOGGER = get_vtherm_logger(__name__)
 
-#: Schema fragment shared by both commands: the thermostat being addressed is
-#: optional, because the installation-wide scope has no thermostat at all.
-THERMOSTAT_FIELD = vol.Optional(ATTR_WS_THERMOSTAT)
-
-
-def _thermostat_schema() -> dict[Any, Any]:
-    """Return the schema fragment addressing an optional thermostat.
-
-    A function rather than a module-level dict: a dict shared between two
-    ``websocket_command`` schemas would be extended in place by the decorator, and
-    the two commands would end up with the same schema object.
-    """
-    return {THERMOSTAT_FIELD: vol.Any(None, cv.string)}
+_ENTRY_ID = vol.All(str, vol.Length(min=1))
+_SCOPE = vol.In((SCOPE_GLOBAL, SCOPE_DEDICATED))
 
 
 # ---------------------------------------------------------------------------
@@ -115,9 +96,10 @@ def config_payload(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_GET_CONFIG,
-        **_thermostat_schema(),
+        vol.Optional(ATTR_WS_THERMOSTAT): _ENTRY_ID,
     }
 )
+@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_get_config(
     hass: HomeAssistant,
@@ -133,6 +115,8 @@ async def ws_get_config(
     card show something before anything is written.
     """
     thermostat = msg.get(ATTR_WS_THERMOSTAT)
+    if thermostat is not None and _thermostat(hass, connection, msg) is None:
+        return
     effective = config_store.resolve_effective(hass, thermostat)
     connection.send_result(msg["id"], config_payload(effective, thermostat))
 
@@ -140,10 +124,13 @@ async def ws_get_config(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_SAVE_CONFIG,
-        **_thermostat_schema(),
+        vol.Optional(ATTR_WS_THERMOSTAT): _ENTRY_ID,
+        vol.Required(ATTR_WS_SCOPE): _SCOPE,
+        vol.Required(ATTR_WS_ENTRY_ID): _ENTRY_ID,
         vol.Required(ATTR_WS_VALUES): dict,
     }
 )
+@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_save_config(
     hass: HomeAssistant,
@@ -161,44 +148,92 @@ async def ws_save_config(
     Nothing is written when any value is refused — no partial write exists, which
     is asserted by the tests on the entry's data.
     """
-    thermostat = msg.get(ATTR_WS_THERMOSTAT)
-    changes: dict[str, Any] = msg[ATTR_WS_VALUES]
-
-    errors = config_store.validate_values(changes)
-    if errors:
+    async with _mutation_lock(hass):
+        thermostat = msg.get(ATTR_WS_THERMOSTAT)
+        if thermostat is not None and _thermostat(hass, connection, msg) is None:
+            return
+        writable_scope = SCOPE_GLOBAL if thermostat is None else SCOPE_DEDICATED
         effective = config_store.resolve_effective(hass, thermostat)
+        if msg[ATTR_WS_SCOPE] != writable_scope:
+            _stale(connection, msg)
+            return
+        if not _matches(connection, msg, effective):
+            return
+        entry = hass.config_entries.async_get_entry(msg[ATTR_WS_ENTRY_ID])
+        assert entry is not None
+        try:
+            config_store.apply_values(hass, entry, msg[ATTR_WS_VALUES])
+        except config_store.ConfigStoreError as err:
+            connection.send_result(
+                msg["id"],
+                {
+                    **config_payload(effective, thermostat),
+                    ATTR_WS_ERRORS: err.errors,
+                    ATTR_WS_SAVED: False,
+                },
+            )
+            return
+        applied = await config_store.async_refresh_managers(hass, entry)
         connection.send_result(
             msg["id"],
             {
-                **config_payload(effective, thermostat),
-                ATTR_WS_ERRORS: errors,
-                ATTR_WS_SAVED: False,
+                **config_payload(config_store.resolve_effective(hass, thermostat), thermostat),
+                ATTR_WS_ERRORS: {},
+                ATTR_WS_SAVED: True,
+                ATTR_WS_APPLIED: applied,
             },
         )
-        return
 
-    effective = config_store.resolve_effective(hass, thermostat)
-    entry = _entry_of(hass, effective)
-    if entry is None:
-        # The card translates the code; this text only reaches a developer
-        # reading the WebSocket traffic or the logs.
-        connection.send_error(
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SET_SCOPE,
+        vol.Required(ATTR_WS_THERMOSTAT): _ENTRY_ID,
+        vol.Required(ATTR_WS_SCOPE): _SCOPE,
+        vol.Required(ATTR_WS_ENTRY_ID): _ENTRY_ID,
+        vol.Required(ATTR_WS_TARGET_SCOPE): _SCOPE,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_set_scope(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """Create or remove the named thermostat's dedicated entry."""
+    async with _mutation_lock(hass):
+        vtherm = _thermostat(hass, connection, msg)
+        if vtherm is None:
+            return
+        uid = vtherm.entry_id
+        effective = config_store.resolve_effective(hass, uid)
+        if not _matches(connection, msg, effective):
+            return
+        target_scope = msg[ATTR_WS_TARGET_SCOPE]
+        if target_scope == effective.scope or config_store.get_global_entry(hass) is None:
+            connection.send_error(msg["id"], ERR_SCOPE_CHANGE, "Scope change is not available")
+            return
+
+        try:
+            if target_scope == SCOPE_DEDICATED:
+                entry = config_store.build_dedicated_entry(hass, uid, vtherm.title)
+                await hass.config_entries.async_add(entry)
+                entry_ready = entry.state is ConfigEntryState.LOADED
+            else:
+                entry = hass.config_entries.async_get_entry(msg[ATTR_WS_ENTRY_ID])
+                assert entry is not None
+                result = await hass.config_entries.async_remove(entry.entry_id)
+                entry_ready = not result["require_restart"]
+        except (config_store.ConfigStoreError, HomeAssistantError) as err:
+            _LOGGER.warning("%s - could not change scope for %s: %s", DOMAIN, uid, err)
+            connection.send_error(msg["id"], ERR_SCOPE_CHANGE, "Scope change failed")
+            return
+
+        applied = await config_store.async_refresh_managers(hass, entry)
+        connection.send_result(
             msg["id"],
-            ERR_NO_CONFIG_ENTRY,
-            "No configuration entry owns the settings of this thermostat",
+            {
+                **config_payload(config_store.resolve_effective(hass, uid), uid),
+                ATTR_WS_APPLIED: applied and entry_ready,
+            },
         )
-        return
-
-    config_store.apply_values(hass, entry, changes)
-    effective = config_store.resolve_effective(hass, thermostat)
-    connection.send_result(
-        msg["id"],
-        {
-            **config_payload(effective, thermostat),
-            ATTR_WS_ERRORS: {},
-            ATTR_WS_SAVED: True,
-        },
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -206,15 +241,34 @@ async def ws_save_config(
 # ---------------------------------------------------------------------------
 
 
-def _entry_of(hass: HomeAssistant, effective: EffectiveConfig) -> Any:
-    """Return the config entry that owns the effective values, if any."""
-    entry_id = effective.entry_id
-    if entry_id is None:
-        return None
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.entry_id == entry_id:
-            return entry
+def _mutation_lock(hass: HomeAssistant) -> Lock:
+    return registry.domain_data(hass).setdefault(DATA_CONFIG_LOCK, Lock())
+
+
+def _thermostat(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> ConfigEntry | None:
+    entry = hass.config_entries.async_get_entry(msg[ATTR_WS_THERMOSTAT])
+    if (
+        entry is not None
+        and entry.domain == VT_DOMAIN
+        and registry.thermostat_type(entry) == THERMOSTAT_TYPE_CLIMATE
+    ):
+        return entry
+    connection.send_error(msg["id"], ERR_INVALID_TARGET, "Unknown or unsupported VTherm entry")
     return None
+
+
+def _stale(connection: Any, msg: dict[str, Any]) -> None:
+    connection.send_error(msg["id"], ERR_STALE_CONFIG, "Configuration ownership has changed")
+
+
+def _matches(connection: Any, msg: dict[str, Any], effective: EffectiveConfig) -> bool:
+    if effective.entry_id is None:
+        connection.send_error(msg["id"], ERR_NO_CONFIG_ENTRY, "No configuration entry owns these values")
+        return False
+    if msg[ATTR_WS_SCOPE] != effective.scope or msg[ATTR_WS_ENTRY_ID] != effective.entry_id:
+        _stale(connection, msg)
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +290,7 @@ def async_register_commands(hass: HomeAssistant) -> None:
         return
     websocket_api.async_register_command(hass, ws_get_config)
     websocket_api.async_register_command(hass, ws_save_config)
+    websocket_api.async_register_command(hass, ws_set_scope)
     data[DATA_WS_REGISTERED] = True
     _LOGGER.debug("follow device changes: WebSocket commands registered")
 
@@ -257,4 +312,5 @@ __all__: list[str] = [
     "targeted_thermostat",
     "ws_get_config",
     "ws_save_config",
+    "ws_set_scope",
 ]

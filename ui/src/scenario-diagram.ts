@@ -22,7 +22,7 @@
  * is what makes an upward marker and a downward marker unambiguous at a glance.
  */
 
-import { html, nothing, type TemplateResult } from "lit";
+import { css, html, svg, nothing, type TemplateResult } from "lit";
 
 import { formatNumber, formatSeconds, formatTemperature, missing } from "./format.js";
 import {
@@ -39,8 +39,8 @@ const VIEW_WIDTH = 360;
 const VIEW_HEIGHT = 140;
 
 /** The left and right padding, which leaves room for the axis labels. */
-const PAD_LEFT = 8;
-const PAD_RIGHT = 8;
+const PAD_LEFT = 18;
+const PAD_RIGHT = 18;
 
 /** The ordinates of the two lanes. */
 const REPORT_Y = 44;
@@ -100,7 +100,7 @@ export function scenarioDiagram(props: DiagramProps): TemplateResult {
         >
             ${
                 scenario.off.windowSec > 0
-                    ? html`
+                    ? svg`
                           <rect
                               class="d-area-warn"
                               x=${xOf(scenario.off.atSec)}
@@ -108,15 +108,6 @@ export function scenarioDiagram(props: DiagramProps): TemplateResult {
                               width=${Math.max(xOf(scenario.off.atSec + scenario.off.windowSec) - xOf(scenario.off.atSec), 0)}
                               height=${BAND_BOTTOM - BAND_TOP}
                           />
-                          <text
-                              class="d-text d-text-small"
-                              x=${xOf(scenario.off.atSec) + 2}
-                              y=${BAND_TOP + 9}
-                          >
-                              ${t("scenario.window", {
-                                  delay: formatSeconds(scenario.off.windowSec, language),
-                              })}
-                          </text>
                       `
                     : nothing
             }
@@ -129,7 +120,7 @@ export function scenarioDiagram(props: DiagramProps): TemplateResult {
                 y2=${AXIS_Y}
             />
             ${ticks.map(
-                (atSec) => html`
+                (atSec) => svg`
                     <line
                         class="d-grid"
                         x1=${xOf(atSec)}
@@ -151,14 +142,16 @@ export function scenarioDiagram(props: DiagramProps): TemplateResult {
                 y2=${AXIS_Y}
             />
 
-            ${scenario.reports.map((report) => {
+            ${scenario.reports.map((report, index) => {
                 const x = xOf(report.atSec);
                 const neutralized = report.neutralizedBy !== null;
-                return html`
+                const verdict = t(`verdict.${report.verdict}` as MessageKey);
+                return svg`
                     <g
                         class=${neutralized ? "d-mark d-recessive" : "d-mark"}
                         data-verdict=${report.verdict}
                     >
+                        <title>${verdict}</title>
                         <line
                             class="d-mark"
                             x1=${x}
@@ -167,39 +160,15 @@ export function scenarioDiagram(props: DiagramProps): TemplateResult {
                             y2=${REPORT_Y - MARKER}
                         />
                         <path class="d-mark" d="M ${x} ${REPORT_Y - MARKER} l -3 5 l 6 0 z" />
-                        <text class="d-text d-text-small" x=${x + 2} y=${REPORT_Y - MARKER - 3}>
-                            ${t(`verdict.${report.verdict}` as MessageKey)}
+                        <text class="d-text d-text-small" x=${x} y=${REPORT_Y + 11 + (index % 2) * 11}>
+                            ${formatNumber(index + 1, language, 0)}
                         </text>
-                        <text
-                            class="d-text d-text-small"
-                            x=${x + 2}
-                            y=${REPORT_Y - MARKER - 12}
-                        >
-                            ${formatTemperature(report.value, language, unit)}
-                        </text>
-                        ${
-                            neutralized
-                                ? html`
-                                      <text
-                                          class="d-text d-text-small d-recessive"
-                                          x=${x + 2}
-                                          y=${REPORT_Y + 9}
-                                      >
-                                          ${t("scenario.disabled_by", {
-                                              field: t(
-                                                  `field.${report.neutralizedBy}` as MessageKey,
-                                              ),
-                                          })}
-                                      </text>
-                                  `
-                                : nothing
-                        }
                     </g>
                 `;
             })}
             ${scenario.commands.map((command) => {
                 const x = xOf(command.atSec);
-                return html`
+                return svg`
                     <g class="d-mark" data-command=${command.key}>
                         <line
                             class="d-mark"
@@ -216,28 +185,12 @@ export function scenarioDiagram(props: DiagramProps): TemplateResult {
                             x2=${x}
                             y2=${COMMAND_Y - 8}
                         />
-                        <text
-                            class="d-text d-text-small"
-                            x=${x + 2}
-                            y=${COMMAND_Y + MARKER + 10}
-                        >
-                            ${t("scenario.budget", { count: formatNumber(command.budget, language, 0) })}
+                        <title>${t("scenario.budget", { count: formatNumber(command.budget, language, 0) })}
+                            ${command.exceedsHoldLimit ? t("scenario.hold_limit", { limit: formatNumber(HOLD_LIMIT_SEC, language, 0) }) : ""}
+                        </title>
+                        <text class="d-text d-text-small" x=${x} y=${COMMAND_Y + MARKER + 10}>
+                            ${formatNumber(command.budget, language, 0)}
                         </text>
-                        ${
-                            command.exceedsHoldLimit
-                                ? html`
-                                      <text
-                                          class="d-text d-text-small d-example"
-                                          x=${x + 2}
-                                          y=${COMMAND_Y + MARKER + 20}
-                                      >
-                                          ${t("scenario.hold_limit", {
-                                              limit: formatNumber(HOLD_LIMIT_SEC, language, 0),
-                                          })}
-                                      </text>
-                                  `
-                                : nothing
-                        }
                     </g>
                 `;
             })}
@@ -246,6 +199,22 @@ export function scenarioDiagram(props: DiagramProps): TemplateResult {
                 ${t("scenario.axis_time")}
             </text>
         </svg>
+        <p class="diagram-key">${t("scenario.budget", { count: formatNumber(1, language, 0) })}</p>
+        ${scenario.off.windowSec > 0 ? html`<p class="diagram-key">${t("scenario.window", {
+            delay: formatSeconds(scenario.off.windowSec, language),
+        })}</p>` : nothing}
+        ${scenario.delaySec > HOLD_LIMIT_SEC
+            ? html`<p class="warning">${t("scenario.hold_limit", { limit: formatNumber(HOLD_LIMIT_SEC, language, 0) })}</p>`
+            : nothing}
+        <ol class="diagram-reports">
+            ${scenario.reports.map((report) => html`<li class=${report.neutralizedBy ? "d-recessive" : ""}>
+                ${formatSeconds(report.atSec, language)} · ${formatTemperature(report.value, language, unit)} ·
+                ${t(`verdict.${report.verdict}` as MessageKey)}
+                ${report.neutralizedBy ? html`<small>${t("scenario.disabled_by", {
+                    field: t(`field.${report.neutralizedBy}` as MessageKey),
+                })}</small>` : nothing}
+            </li>`)}
+        </ol>
 
         ${
             examples.length > 0
@@ -276,6 +245,7 @@ export function scenarioDiagram(props: DiagramProps): TemplateResult {
                                                     ),
                                                 })
                                       }
+
                                   </li>
                               `,
                           )}
@@ -285,6 +255,29 @@ export function scenarioDiagram(props: DiagramProps): TemplateResult {
         }
     `;
 }
+
+export const scenarioStyles = css`
+    .diagram {
+        display: block;
+        width: 100%;
+        max-height: 260px;
+        color: var(--primary-text-color, CanvasText);
+    }
+    .diagram .d-axis, .diagram .d-grid { stroke: currentColor; }
+    .diagram .d-limit { stroke: var(--warning-color, currentColor); stroke-dasharray: 3 2; }
+    .diagram .d-area-warn { fill: var(--warning-color, currentColor); fill-opacity: 0.18; }
+    .diagram .d-area-ctx { stroke: var(--primary-color, currentColor); stroke-dasharray: 3 2; }
+    .diagram .d-mark line, .diagram .d-mark path { stroke: var(--primary-color, currentColor); }
+    .diagram .d-mark path { fill: var(--primary-color, currentColor); }
+    .diagram .d-text { fill: currentColor; font-size: 8px; }
+    .diagram .d-text-small { text-anchor: middle; }
+    .diagram > .d-text:last-child { text-anchor: start; }
+    .diagram .d-recessive { opacity: 0.6; }
+    .diagram-key, .diagram-reports { font-size: 0.85rem; }
+    .diagram-reports { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 4px 24px; }
+    .diagram-reports small { display: block; }
+    .diagram-reports .d-recessive { color: var(--secondary-text-color); }
+`;
 
 /**
  * The times of the axis ticks.

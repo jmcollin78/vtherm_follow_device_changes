@@ -250,9 +250,11 @@ the specs require that, and the tests assert it per field.
 
 Rendering rules: hand-written inline SVG with a viewBox in the same coordinate style as the
 dashboard diagram library, but wider (`0 0 360 140`) than the library's `240x96` because verdict
-labels and a budget counter share the space. Colors come only from the theme classes the
-dashboard already defines (`d-axis`, `d-grid`, `d-area`, `d-area-warn`, `d-area-ctx`, `d-mark`,
-`d-limit`, `d-text`, `d-example`). Text comes only from the translation catalogue. Numbers are
+labels and a budget counter share the space. Use SVG templates for dynamic SVG children and
+local shadow-root styles bound to inherited Home Assistant theme variables; dashboard classes
+outside the shadow root cannot style the diagram. Process reports and candidate deadlines
+in chronological order so replaced candidates never produce a command. Text comes only from
+the translation catalogue. Numbers are
 formatted with `Intl`. The drawing lives inside the card; it is not passed through the field-level
 help slot, whose diagram registry is closed to plugins.
 
@@ -271,14 +273,11 @@ is lost.
 
 ### 13. One card, two scopes: a shared element with a central mode
 
-The same custom element serves the thermostat page and the central page. The alternative — a
-second element — would duplicate the field grid, the scenario drawing and the save bar, and the
-two would drift apart precisely where they must agree: the same declared field table, the same
-validation errors, the same drawing.
+Both pages share the same form implementation, field table, validation errors and drawing.
 
-The two hooks differ in one respect the element can read from its own attributes: `general_config`
-carries no thermostat identifier. So an empty identifier **is** the central mode, not a missing
-value:
+Use distinct element entry points for the two hooks, sharing the form implementation. A
+missing thermostat ID on the thermostat contribution is not permission to address the central
+entry:
 
 - the read and the write omit the thermostat field, which the commands accept as absent and which
   resolves to the global entry;
@@ -287,8 +286,21 @@ value:
 - an absent global entry leaves the page read-only with the reason stated, which is the same
   behaviour as a thermostat whose values are built-in defaults.
 
-This mirrors `vtherm_heating_failure_detection`, whose card is already shared that way, so the
-dashboard's two entry points behave alike across plugins.
+On the thermostat page, inherited values are read-only. The scope command creates a dedicated
+entry with a copy of the stored values or, after confirmation, removes only the named dedicated
+entry. Save and scope mutations carry the scope and owning entry ID the user saw. The server
+validates authorization, thermostat eligibility and that expected ownership before any
+mutation. Serialize configuration mutations that await a lifecycle operation.
+
+Use the entry lifecycle to refresh affected managers after an actual addition or removal.
+In particular, the removal notification must be handled after the entry is no longer
+resolvable, not during unload. Return a distinct runtime error if persistence succeeds but the
+affected managers could not apply the values. On the UI, associate each request with the
+current target and mount, and disable conflicting edits while a mutation is pending.
+
+The widget resolves the dashboard's config-entry ID with the public SDK registry helper and
+uses the native dashboard frame. Treat injected host properties as writable, reactive inputs;
+use a separate internal name for the locale used to format values.
 
 ### 14. Module layout mirrors the validated sibling plugin
 

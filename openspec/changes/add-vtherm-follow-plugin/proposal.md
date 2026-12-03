@@ -72,10 +72,10 @@ row, save and discard actions aligned to the right) and, at the bottom of that c
 fixed pedagogical scenario drawing, computed from the draft values: the equipment reports as
 upward arrows, the commands sent as downward arrows with the budget counter, and one verdict
 per event (`echo`, `delayed`, `applied`, `blocked`, `ambiguous`, `ceiling`). The same card is
-contributed to both scopes the dashboard offers: the configuration of a thermostat, which may
-create a dedicated override, and the **central configuration**, under the optional-features
-group, which edits the global entry and offers no scope switch — there is nothing to override
-without a thermostat.
+contributed to both scopes the dashboard offers: the configuration of a thermostat, where
+an administrator can personalize inherited values or return to the central configuration
+after confirmation, and the **central configuration**, under the optional-features group,
+which alone edits the global entry and offers no scope switch.
 
 **New decision trace**, bounded in memory, published as an attribute of the thermostat so the
 overview widget can show the real verdicts. It is plugin data, not a resurrection of the core

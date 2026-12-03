@@ -4,7 +4,7 @@
  * The card does not use the dashboard's draft: the values it edits are not the
  * thermostat's core options, they are the plugin's own entries, and the write
  * carries a *scope* the dashboard knows nothing about. So the card owns its save
- * action and talks to the two commands `websocket.py` registers.
+ * action and talks to the configuration commands `websocket.py` registers.
  *
  * Everything here is typed from the server's answer shape, and every key is
  * imported from `keys.ts` rather than spelled again, so a rename in `const.py`
@@ -14,11 +14,13 @@
 import type { Hass } from "@vtherm/dashboard-sdk";
 
 import {
+    ATTR_WS_APPLIED,
     ATTR_WS_ENTRY_ID,
     ATTR_WS_ERRORS,
     ATTR_WS_FIELDS,
     ATTR_WS_SAVED,
     ATTR_WS_SCOPE,
+    ATTR_WS_TARGET_SCOPE,
     ATTR_WS_THERMOSTAT,
     ATTR_WS_VALUES,
     CONFIG_TIMEOUT_MS,
@@ -29,6 +31,8 @@ import {
     SCOPE_GLOBAL,
     WS_GET_CONFIG,
     WS_SAVE_CONFIG,
+    WS_SET_SCOPE,
+    type EntryScope,
     type Scope,
     isScope,
 } from "./keys.js";
@@ -73,6 +77,7 @@ export interface RefusedSave extends ConfigPayload {
 
 /** The answer to a write that was accepted. */
 export interface AcceptedSave extends ConfigPayload {
+    readonly applied: boolean;
     /** Always empty: a write either validates or is refused. */
     readonly errors: Readonly<Record<string, never>>;
     /** Always true. */
@@ -171,12 +176,16 @@ export async function readConfig(
 export async function saveConfig(
     hass: Hass,
     thermostat: string | undefined,
+    scope: EntryScope,
+    entryId: string,
     values: Readonly<Record<string, unknown>>,
 ): Promise<SaveAnswer> {
     const answer = await bounded(
         hass.callWS<Record<string, unknown>>({
             type: WS_SAVE_CONFIG,
             ...thermostatField(thermostat),
+            [ATTR_WS_SCOPE]: scope,
+            [ATTR_WS_ENTRY_ID]: entryId,
             [ATTR_WS_VALUES]: values,
         }),
     );
@@ -184,8 +193,25 @@ export async function saveConfig(
     const saved = answer[ATTR_WS_SAVED];
     const errors = stringMapOf(answer[ATTR_WS_ERRORS]);
     return saved === true
-        ? { ...payload, saved: true, errors: {} }
+        ? { ...payload, saved: true, applied: answer[ATTR_WS_APPLIED] === true, errors: {} }
         : { ...payload, saved: false, errors };
+}
+
+export async function changeScope(
+    hass: Hass,
+    thermostat: string,
+    scope: EntryScope,
+    entryId: string,
+    target: EntryScope,
+): Promise<ConfigPayload & { applied: boolean }> {
+    const answer = await bounded(hass.callWS<Record<string, unknown>>({
+        type: WS_SET_SCOPE,
+        [ATTR_WS_THERMOSTAT]: thermostat,
+        [ATTR_WS_SCOPE]: scope,
+        [ATTR_WS_ENTRY_ID]: entryId,
+        [ATTR_WS_TARGET_SCOPE]: target,
+    }));
+    return { ...readAnswer(answer), applied: answer[ATTR_WS_APPLIED] === true };
 }
 
 /**

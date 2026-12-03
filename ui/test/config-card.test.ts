@@ -10,15 +10,18 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { createFakeHass } from "@vtherm/dashboard-sdk/testing";
+import { createFakeHass, defineHaControlMocks } from "@vtherm/dashboard-sdk/testing";
 import type { FakeHass } from "@vtherm/dashboard-sdk/testing";
 
 import { computedStyleOf, styleTextOf, textsOf } from "./helpers.js";
 import {
+    ATTR_WS_APPLIED,
+    ATTR_WS_ENTRY_ID,
     ATTR_WS_ERRORS,
     ATTR_WS_FIELDS,
     ATTR_WS_SAVED,
     ATTR_WS_SCOPE,
+    ATTR_WS_TARGET_SCOPE,
     ATTR_WS_THERMOSTAT,
     ATTR_WS_VALUES,
     CONF_AMBIGUITY_STEP_RATIO,
@@ -34,11 +37,12 @@ import {
     SCOPE_GLOBAL,
     WS_GET_CONFIG,
     WS_SAVE_CONFIG,
+    WS_SET_SCOPE,
 } from "../src/keys.js";
 import { en } from "../src/translations.js";
 import "../src/config-card.js";
 
-const THERMOSTAT = "climate.living_room";
+const THERMOSTAT = "vtherm-entry-living-room";
 
 /** The five declared fields, as the server describes them. */
 const FIELDS = [
@@ -101,6 +105,8 @@ interface ServerScript {
      */
     readonly hangReads?: number;
     readonly save?: (values: Readonly<Record<string, unknown>>) => unknown;
+    readonly scope?: (message: Readonly<Record<string, unknown>>) => unknown;
+    readonly readFor?: (id: unknown) => unknown;
 }
 
 /** Every message the card sent, in order. */
@@ -112,7 +118,10 @@ interface Recorder {
 async function mountCard(
     script: ServerScript = {},
     inject?: (card: HTMLElement) => void,
+    central = false,
+    mocks = true,
 ): Promise<{ card: HTMLElement; hass: FakeHass; recorder: Recorder }> {
+    if (mocks) defineHaControlMocks();
     const messages: Readonly<Record<string, unknown>>[] = [];
     let hanging = script.hangReads ?? 0;
     const hass = createFakeHass({ language: "en" });
@@ -127,7 +136,7 @@ async function mountCard(
             if (script.readError !== undefined) {
                 return Promise.reject({ code: script.readError });
             }
-            return Promise.resolve(script.read ?? readAnswer());
+            return Promise.resolve(script.readFor ? script.readFor(message[ATTR_WS_THERMOSTAT]) : script.read ?? readAnswer());
         }
         if (message.type === WS_SAVE_CONFIG) {
             const values = (message[ATTR_WS_VALUES] ?? {}) as Readonly<Record<string, unknown>>;
@@ -136,14 +145,18 @@ async function mountCard(
             }
             return Promise.resolve({
                 ...readAnswer({ ...VALUES, ...values }),
+                [ATTR_WS_SCOPE]: message[ATTR_WS_SCOPE],
                 [ATTR_WS_ERRORS]: {},
                 [ATTR_WS_SAVED]: true,
+                [ATTR_WS_APPLIED]: true,
             });
         }
+        if (message.type === WS_SET_SCOPE && script.scope) return Promise.resolve(script.scope(message));
         return Promise.reject({ code: "unknown_command" });
     });
 
-    const card = document.createElement("vtherm-follow-device-changes-card");
+    const card = central ? document.createElement("vtherm-follow-device-changes-central-card")
+        : document.createElement("vtherm-follow-device-changes-card");
     (card as HTMLElement & { hass?: unknown }).hass = hass;
     (card as HTMLElement & { thermostatId?: string }).thermostatId = THERMOSTAT;
     inject?.(card);
@@ -202,10 +215,101 @@ function gridColumns(card: HTMLElement): string {
 }
 
 describe("loading", () => {
+    it("renders a working numeric fallback before Home Assistant defines controls", async () => {
+        const { card } = await mountCard({}, undefined, false, false);
+        const input = shadowOf(card).querySelector<HTMLInputElement>(`[data-field="${CONF_CANDIDATE_DELAY_SEC}"] input`);
+        expect(input?.value).toBe("10");
+        expect(input?.max).toBe("30");
+        if (!input) throw new Error("Missing fallback input");
+        input.value = "19";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await settle(card);
+        expect(card.getAttribute("data-dirty")).toBe("true");
+    });
+
+    it("never treats a thermostat without an ID as the central page", async () => {
+        const { card, recorder } = await mountCard({}, (el) => Object.assign(el, { thermostatId: "" }));
+        expect(recorder.messages).toHaveLength(0);
+        expect(shadowOf(card).textContent).toContain(en["error.invalid_target"]);
+    });
+
+    it("ignores a read that completes after navigation", async () => {
+        let finish!: (value: unknown) => void;
+        const late = new Promise((resolve) => { finish = resolve; });
+        const { card } = await mountCard({ readFor: (id) => id === THERMOSTAT ? late : readAnswer({
+            ...VALUES, [CONF_CANDIDATE_DELAY_SEC]: 14,
+        }) });
+        Object.assign(card, { thermostatId: "another-entry" });
+        await settle(card);
+        finish(readAnswer());
+        await settle(card);
+        const selector = shadowOf(card).querySelector(`[data-field="${CONF_CANDIDATE_DELAY_SEC}"] ha-selector`);
+        expect(selector).toHaveProperty("value", 14);
+    });
     it("draws the five declared fields once the server answered", async () => {
         const { card } = await mountCard();
         const drawn = shadowOf(card).querySelectorAll("[data-field]");
         expect(drawn).toHaveLength(5);
+    });
+
+    describe("thermostat scope", () => {
+        it("only lets inherited values be edited after personalization", async () => {
+            const inherited = { ...readAnswer(), [ATTR_WS_SCOPE]: SCOPE_GLOBAL, entry_id: "global-entry" };
+            const { card, recorder } = await mountCard({
+                read: inherited,
+                scope: () => ({ ...readAnswer(), [ATTR_WS_APPLIED]: true }),
+            });
+            await setField(card, CONF_CANDIDATE_DELAY_SEC, 22);
+            expect(card.getAttribute("data-dirty")).toBe("false");
+            button(card, en["config.personalize"])?.click();
+            await settle(card);
+            expect(recorder.messages.at(-1)).toMatchObject({
+                type: WS_SET_SCOPE, [ATTR_WS_THERMOSTAT]: THERMOSTAT, entry_id: "global-entry",
+                [ATTR_WS_SCOPE]: SCOPE_GLOBAL, [ATTR_WS_TARGET_SCOPE]: SCOPE_DEDICATED,
+            });
+            await setField(card, CONF_CANDIDATE_DELAY_SEC, 22);
+            expect(card.getAttribute("data-dirty")).toBe("true");
+        });
+
+        it("preserves a dirty draft if returning to central is cancelled", async () => {
+            const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+            try {
+                const { card, recorder } = await mountCard({
+                    scope: () => ({ ...readAnswer(), [ATTR_WS_SCOPE]: SCOPE_GLOBAL, [ATTR_WS_APPLIED]: true }),
+                });
+                await setField(card, CONF_CANDIDATE_DELAY_SEC, 22);
+                button(card, en["config.use_central"])?.click();
+                expect(confirm).toHaveBeenLastCalledWith(en["config.confirm_central_dirty"]);
+                expect(card.getAttribute("data-dirty")).toBe("true");
+                expect(recorder.messages.filter((m) => m.type === WS_SET_SCOPE)).toHaveLength(0);
+                confirm.mockReturnValue(true);
+                button(card, en["config.use_central"])?.click();
+                await settle(card);
+                expect(card.getAttribute("data-dirty")).toBe("false");
+                expect(recorder.messages.at(-1)).toMatchObject({ type: WS_SET_SCOPE, [ATTR_WS_TARGET_SCOPE]: SCOPE_GLOBAL });
+            } finally {
+                confirm.mockRestore();
+            }
+        });
+
+        it("isolates selector events and blocks edits during an in-flight save", async () => {
+            let finish!: (value: unknown) => void;
+            const late = new Promise((resolve) => { finish = resolve; });
+            const { card } = await mountCard({ save: () => late });
+            const leaked = vi.fn();
+            card.addEventListener("value-changed", leaked);
+            await setField(card, CONF_CANDIDATE_DELAY_SEC, 13);
+            button(card, en["config.save"])?.click();
+            await settle(card);
+            const selector = shadowOf(card).querySelector(`[data-field="${CONF_CANDIDATE_DELAY_SEC}"] ha-selector`);
+            expect(selector).toHaveProperty("disabled", true);
+            await setField(card, CONF_CANDIDATE_DELAY_SEC, 17);
+            expect(selector).toHaveProperty("value", 13);
+            expect(leaked).not.toHaveBeenCalled();
+            finish({ ...readAnswer({ ...VALUES, [CONF_CANDIDATE_DELAY_SEC]: 13 }), saved: true, applied: false });
+            await settle(card);
+            expect(shadowOf(card).textContent).toContain(en["config.not_applied"]);
+        });
     });
 
     it("says so when the server refused the read", async () => {
@@ -393,7 +497,7 @@ describe("the field grid", () => {
         // `minmax(0, 1fr)` is what makes a long selector shrink rather than
         // overflow its column; `1fr` alone would keep a minimum of `auto`.
         expect(gridColumns(card)).toContain("minmax(0, 1fr)");
-        expect(styleTextOf(card)).toMatch(/\.fields\s*\{[^}]*overflow:\s*hidden/s);
+        expect(styleTextOf(card)).not.toMatch(/\.fields\s*\{[^}]*overflow:\s*hidden/s);
     });
 });
 
@@ -405,9 +509,7 @@ describe("the page of the central configuration", () => {
      * resolves the global entry.
      */
     async function mountCentral(script: ServerScript = {}) {
-        return mountCard(script, (card) => {
-            (card as HTMLElement & { thermostatId?: string }).thermostatId = "";
-        });
+        return mountCard(script, undefined, true);
     }
 
     /** The global entry, as the server answers for a request naming no thermostat. */
@@ -437,6 +539,7 @@ describe("the page of the central configuration", () => {
         const writes = recorder.messages.filter((m) => m.type === WS_SAVE_CONFIG);
         expect(writes).toHaveLength(1);
         expect(writes[0]).not.toHaveProperty(ATTR_WS_THERMOSTAT);
+        expect(writes[0]).toMatchObject({ [ATTR_WS_SCOPE]: SCOPE_GLOBAL, [ATTR_WS_ENTRY_ID]: "entry-1" });
         expect(writes[0]?.[ATTR_WS_VALUES]).toEqual({ [CONF_CANDIDATE_DELAY_SEC]: 20 });
         expect(shadowOf(card).textContent).toContain(en["config.saved"]);
     });
@@ -479,16 +582,11 @@ describe("the action row", () => {
         );
     });
 
-    it("isolates the destructive action at the left edge", async () => {
+    it("offers one discard action and keeps the separate scope action outside the save row", async () => {
         const { card } = await mountCard();
         await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
-        expect(styleTextOf(card)).toMatch(
-            /\.card-actions\s+\.danger\s*\{[^}]*margin-right:\s*auto/s,
-        );
-        // The destructive action is the first child, so `margin-right: auto`
-        // pushes everything else to the right edge.
-        const actions = shadowOf(card).querySelector(".card-actions");
-        expect(actions?.firstElementChild?.classList.contains("danger")).toBe(true);
+        expect(textsOf(shadowOf(card), ".card-actions button")).toEqual([en["config.discard"], en["config.save"]]);
+        expect(shadowOf(card).querySelector(".scope-action")).not.toBeNull();
     });
 
     it("puts the save action last", async () => {

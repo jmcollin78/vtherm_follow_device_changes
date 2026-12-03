@@ -80,9 +80,12 @@ bas de cette carte, un schéma pédagogique figé, calculé à partir des valeur
 remontées de l'équipement en flèches montantes, les commandes envoyées en flèches descendantes
 avec le compteur de budget, et un verdict par événement (`echo`, `delayed`, `applied`,
 `blocked`, `ambiguous`, `ceiling`). La même carte est contribuée aux deux portées offertes par
-le dashboard : la configuration d'un thermostat, qui peut créer une surcharge dédiée, et la
-**configuration centrale**, dans le groupe des fonctionnalités optionnelles, qui édite l'entrée
-globale et n'offre aucune bascule de portée — sans thermostat, il n'y a rien à surcharger.
+le dashboard : la configuration d'un thermostat affiche les valeurs centrales héritées en
+lecture seule, permet de les copier dans une configuration dédiée, et demande confirmation
+avant de supprimer cette seule configuration dédiée pour revenir aux valeurs centrales en
+vigueur. La **configuration centrale**, dans le groupe des fonctionnalités optionnelles, édite
+l'entrée globale sans offrir de bascule de portée. Les commandes de configuration sont
+réservées aux administrateurs et distinguent la persistance de l'application à chaud.
 
 **Nouvelle trace de décision**, bornée en mémoire, publiée comme attribut du thermostat pour que
 le widget d'aperçu montre les verdicts réels. Ce sont des données du plugin, et non une

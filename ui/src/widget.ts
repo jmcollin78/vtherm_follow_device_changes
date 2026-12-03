@@ -18,7 +18,8 @@
  * shown with its raw code rather than hidden.
  */
 
-import { html, nothing, type TemplateResult } from "lit";
+import { css, html, nothing, type TemplateResult } from "lit";
+import { getEntryEntities } from "@vtherm/dashboard-sdk";
 import { property } from "lit/decorators.js";
 
 import { defineElement, FollowElement } from "./base.js";
@@ -61,30 +62,33 @@ export class FollowWidget extends FollowElement {
 
     override render(): TemplateResult {
         const entries = this.entries();
+        if (entries === undefined) {
+            return html`<p class="empty">${this.t("widget.unavailable")}</p>`;
+        }
+        const shown = entries.slice(0, SHOWN);
         return html`
-            <ha-card>
-                <div class="card-content">
                     <h3 class="title">${this.t("widget.title")}</h3>
                     ${
-                        entries.length === 0
+                        shown.length === 0
                             ? html`<p class="empty">${this.t("widget.empty")}</p>`
-                            : this.table(entries)
+                            : this.table(shown)
                     }
-                    ${this.hiddenCount(entries)}
-                </div>
-            </ha-card>
+                    ${entries.length > shown.length
+                        ? html`<p class="more">${this.t("widget.more", { count: entries.length - shown.length })}</p>`
+                        : nothing}
         `;
     }
 
     /** The recorded decisions of this thermostat, most recent first. */
-    private entries(): readonly TraceEntry[] {
-        const climate = this.climateEntityId();
-        if (climate === undefined) {
-            return [];
-        }
-        const trace = this.hass?.states[climate]?.attributes[TRACE_ATTRIBUTE];
+    private entries(): readonly TraceEntry[] | undefined {
+        const hass = this.hass;
+        if (hass === undefined) return undefined;
+        const climate = getEntryEntities(hass, this.thermostatId).climate;
+        const state = climate === undefined ? undefined : hass.states[climate];
+        if (!state || state.state === "unavailable" || state.state === "unknown") return undefined;
+        const trace = state.attributes[TRACE_ATTRIBUTE];
         if (!Array.isArray(trace)) {
-            return [];
+            return undefined;
         }
         const entries: TraceEntry[] = [];
         for (const item of trace) {
@@ -95,39 +99,7 @@ export class FollowWidget extends FollowElement {
         }
         // The manager keeps the trace oldest-first; the widget reads newest-first,
         // which is the order a user looking for "what just happened" expects.
-        return [...entries].reverse().slice(0, SHOWN);
-    }
-
-    /** How many entries the trace holds beyond the ones shown. */
-    private hiddenCount(shown: readonly TraceEntry[]): TemplateResult | typeof nothing {
-        const total = this.totalEntries();
-        if (total <= shown.length) {
-            return nothing;
-        }
-        return html`<p class="more">
-            ${this.t("widget.more", { count: total - shown.length })}
-        </p>`;
-    }
-
-    /** How many entries the trace holds in total. */
-    private totalEntries(): number {
-        const climate = this.climateEntityId();
-        if (climate === undefined) {
-            return 0;
-        }
-        const trace = this.hass?.states[climate]?.attributes[TRACE_ATTRIBUTE];
-        return Array.isArray(trace) ? trace.length : 0;
-    }
-
-    /**
-     * The climate entity of the thermostat.
-     *
-     * The widget receives the thermostat's identifier, which is the climate
-     * entity of a thermostat over a climate, so no registry lookup is needed: a
-     * lookup would fail in a test and buy nothing in the browser.
-     */
-    private climateEntityId(): string | undefined {
-        return this.thermostatId === "" ? undefined : this.thermostatId;
+        return entries.reverse();
     }
 
     /** The table of the decisions shown. */
@@ -147,7 +119,7 @@ export class FollowWidget extends FollowElement {
                         (entry) => html`
                             <tr>
                                 <td>
-                                    ${formatClock(entry.at, this.language, this.twelveHour)}
+                                    ${formatClock(entry.at, this.locale, this.twelveHour)}
                                 </td>
                                 <td>${entry.equipment === "" ? missing() : entry.equipment}</td>
                                 <td>${this.valueText(entry.value)}</td>
@@ -173,8 +145,8 @@ export class FollowWidget extends FollowElement {
         if (value === null || value === undefined) {
             return missing();
         }
-        if (typeof value === "number") {
-            return new Intl.NumberFormat(this.language, {
+        if (typeof value === "number" && Number.isFinite(value)) {
+            return new Intl.NumberFormat(this.locale, {
                 maximumFractionDigits: 2,
             }).format(value);
         }
@@ -194,6 +166,14 @@ export class FollowWidget extends FollowElement {
     private verdictText(verdict: string): string {
         return isVerdict(verdict) ? this.t(`verdict.${verdict}` as MessageKey) : verdict;
     }
+
+    static override styles = css`
+        :host { display: block; min-width: 0; overflow-x: auto; }
+        .title { margin: 0 0 8px; }
+        .entries { width: 100%; text-align: start; border-spacing: 8px 4px; }
+        .entries th { text-align: start; }
+        .entries td { overflow-wrap: anywhere; }
+    `;
 }
 
 declare global {

@@ -34,7 +34,7 @@ export const SWITCH_SUFFIX = "follow_device_changes";
 // WebSocket contract
 // ---------------------------------------------------------------------------
 //
-// The two commands the card calls, and the keys of their answers. They mirror
+// The commands the card calls, and the keys of their answers. They mirror
 // `const.WS_GET_CONFIG` / `const.WS_SAVE_CONFIG` and the `ATTR_WS_*` names, so
 // the client and the server cannot disagree about a single character.
 
@@ -43,6 +43,9 @@ export const WS_GET_CONFIG = `${PLUGIN_ID}/config/get`;
 
 /** Write a validated batch of fields. */
 export const WS_SAVE_CONFIG = `${PLUGIN_ID}/config/save`;
+export const WS_SET_SCOPE = `${PLUGIN_ID}/config/scope`;
+export const ATTR_WS_TARGET_SCOPE = "target_scope";
+export const ATTR_WS_APPLIED = "applied";
 
 /** The thermostat a read or a write applies to. */
 export const ATTR_WS_THERMOSTAT = "thermostat";
@@ -121,6 +124,7 @@ export const SCOPE_DEFAULTS = "defaults";
 
 /** Where the effective values of a thermostat come from. */
 export type Scope = typeof SCOPE_DEDICATED | typeof SCOPE_GLOBAL | typeof SCOPE_DEFAULTS;
+export type EntryScope = typeof SCOPE_DEDICATED | typeof SCOPE_GLOBAL;
 
 /** The scopes, in the order the card lists them. */
 export const SCOPES = [SCOPE_DEDICATED, SCOPE_GLOBAL, SCOPE_DEFAULTS] as const;

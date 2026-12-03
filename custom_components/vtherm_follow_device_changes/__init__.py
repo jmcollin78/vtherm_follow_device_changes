@@ -23,11 +23,12 @@ from pathlib import Path
 from typing import Any
 
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryChange, SIGNAL_CONFIG_ENTRY_CHANGED
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from vtherm_api import VThermAPI
 from vtherm_api.log_collector import get_vtherm_logger
 
@@ -35,6 +36,7 @@ from . import config_store, factory, registry
 from .const import (
     DASHBOARD_DOMAIN,
     DASHBOARD_VERSION,
+    DATA_CONFIG_SUBSCRIBED,
     DATA_STATIC_PATH_REGISTERED,
     DATA_UI_PLUGIN_REGISTERED,
     DOMAIN,
@@ -95,6 +97,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     del config
     factory.register_factory(hass)
     async_register_commands(hass)
+    _subscribe_config_changes(hass)
     await _async_register_ui_plugin(hass)
     return True
 
@@ -152,9 +155,8 @@ async def _async_register_ui_plugin(hass: HomeAssistant) -> None:
                 [StaticPathConfig(STATIC_URL, str(WWW_DIR), cache_headers=False)]
             )
         except RuntimeError:
-            # The path is already served: registering it again is what a reload
-            # would do, and it must not fail the setup.
-            _LOGGER.debug("%s - static path %s already registered", DOMAIN, STATIC_URL)
+            _LOGGER.exception("%s - cannot serve the dashboard bundle at %s", DOMAIN, STATIC_URL)
+            return
         data[DATA_STATIC_PATH_REGISTERED] = True
 
     api = VThermAPI.get_vtherm_api(hass)
@@ -211,6 +213,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     registry.domain_data(hass).setdefault(registry.DATA_ENTRIES, {})[
         entry.entry_id
     ] = entry
+    _subscribe_config_changes(hass)
 
     # The entry the user configured may be a dedicated one created before the
     # global entry existed in a test, or an installation whose global entry was
@@ -239,32 +242,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(
         hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _registry_changed)
     )
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await _async_reconcile(hass)
     return True
 
 
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Absorb a value change without reloading any thermostat.
+@callback
+def _subscribe_config_changes(hass: HomeAssistant) -> None:
+    data = registry.domain_data(hass)
+    if DATA_CONFIG_SUBSCRIBED in data:
+        return
 
-    The entry only stores values: nothing about the switch or the policy is
-    rebuilt, so a reload of the entry would remove and recreate an entity for no
-    reason. The manager is asked to re-read its effective configuration.
-    """
-    for manager in list(registry.managers(hass).values()):
-        refresh = getattr(manager, "async_on_configuration_changed", None)
-        if refresh is None:
-            continue
-        try:
-            result = refresh()
-            if hasattr(result, "__await__"):
-                await result
-        except Exception:  # pylint: disable=broad-except
-            _LOGGER.exception(
-                "%s: the policy could not re-read its configuration", entry.title
-            )
+    @callback
+    def changed(change: ConfigEntryChange, entry: ConfigEntry) -> None:
+        if entry.domain == DOMAIN and change in (
+            ConfigEntryChange.ADDED, ConfigEntryChange.UPDATED, ConfigEntryChange.REMOVED
+        ):
+            hass.async_create_task(config_store.async_refresh_managers(hass, entry))
+
+    data[DATA_CONFIG_SUBSCRIBED] = async_dispatcher_connect(
+        hass, SIGNAL_CONFIG_ENTRY_CHANGED, changed
+    )
 
 
 async def _async_reconcile(hass: HomeAssistant) -> None:
@@ -346,7 +345,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             registry.DATA_ADOPTION_RETRIES,
             registry.DATA_INELIGIBLE,
             registry.DATA_ADD_ENTITIES,
-            DATA_STATIC_PATH_REGISTERED,
         ):
             data.pop(transient, None)
         return True

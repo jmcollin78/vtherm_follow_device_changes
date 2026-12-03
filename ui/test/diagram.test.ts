@@ -109,17 +109,15 @@ describe("markers", () => {
         expect(xs).toHaveLength(scenario.reports.length);
     });
 
-    it("writes exactly one verdict label per report", () => {
+    it("creates SVG shapes in the SVG namespace and names every marker", () => {
         const { svg } = draw();
         for (const group of svg.querySelectorAll("g[data-verdict]")) {
-            const texts = [...group.querySelectorAll("text")].map(
-                (text) => text.textContent?.trim() ?? "",
-            );
-            const verdictLabels = texts.filter((text) =>
-                Object.values(translations.english).some((message) => message === text),
-            );
-            expect(verdictLabels.length).toBeGreaterThanOrEqual(1);
+            expect(group.namespaceURI).toBe("http://www.w3.org/2000/svg");
+            expect(group.querySelector("path")?.namespaceURI).toBe(group.namespaceURI);
+            expect(group.querySelectorAll("title")).toHaveLength(1);
+            expect(Object.values(translations.english)).toContain(group.querySelector("title")?.textContent?.trim());
         }
+        expect(svg.querySelector(".d-area-warn")?.namespaceURI).toBe(svg.namespaceURI);
     });
 
     it("shows the budget consumed by each command", () => {

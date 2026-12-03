@@ -189,9 +189,17 @@ describe("the hold limit", () => {
         const atLimit = buildScenario(builtIn({ candidateDelaySec: HOLD_LIMIT_SEC }));
         expect(atLimit.commands.every((command) => !command.exceedsHoldLimit)).toBe(true);
 
-        const beyond = buildScenario(builtIn({ candidateDelaySec: HOLD_LIMIT_SEC + 5 }));
+        const beyond = buildScenario(builtIn({ candidateDelaySec: HOLD_LIMIT_SEC + 5, offSettleDelaySec: 0 }));
         expect(beyond.commands.length).toBeGreaterThan(0);
         expect(beyond.commands.every((command) => command.exceedsHoldLimit)).toBe(true);
+    });
+
+    it("never draws a command or spends budget for a replaced candidate", () => {
+        const scenario = buildScenario(builtIn({ candidateDelaySec: 25, maxInducedCommands: 1 }));
+        const replaced = scenario.reports.find((report) => report.atSec === 8);
+        expect(replaced?.verdict).toBe("dropped");
+        expect(scenario.commands.some((command) => command.fromSec === 8)).toBe(false);
+        expect(scenario.commands.map((command) => command.fromSec)).toEqual([49]);
     });
 
     it("lets a delay beyond the server bound be drawn and flagged", () => {

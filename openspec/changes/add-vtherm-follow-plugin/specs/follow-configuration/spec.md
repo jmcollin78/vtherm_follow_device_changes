@@ -173,6 +173,46 @@ thermostat before the user edits anything.
 - **THEN** the creation is refused
 - **AND** no entry is created
 
+### Requirement: Dashboard configuration commands enforce authorization and scope
+
+Every dashboard configuration command SHALL require an administrator. A named target SHALL
+identify a compatible VTherm config entry. A thermostat write SHALL target that thermostat's
+dedicated entry, and an installation-wide write SHALL be explicitly addressed to the central
+configuration. A mutation SHALL verify the owning entry and scope the caller loaded and SHALL
+reject a stale or invalid target without changing any entry.
+
+#### Scenario: An unauthorized session cannot read or change configuration
+
+- **WHEN** a non-administrator reads, saves or changes scope
+- **THEN** the command is refused without accessing or mutating the settings
+
+#### Scenario: A stale dedicated write cannot affect the global entry
+
+- **GIVEN** a card read a dedicated entry that is subsequently removed or replaced
+- **WHEN** the card saves against the original entry
+- **THEN** the save is refused
+- **AND** neither the global entry nor any replacement is changed
+
+### Requirement: Entry changes propagate to the affected runtime managers
+
+An active manager SHALL re-resolve its settings when its effective entry is edited, created
+or removed, without requiring the thermostat or its activation switch to be reloaded. A
+dashboard mutation SHALL report persistence and runtime application accurately. It SHALL NOT
+report a full success if runtime application fails.
+
+#### Scenario: Editing central settings changes only inheriting thermostats
+
+- **GIVEN** two active thermostats, one inheriting and one dedicated
+- **WHEN** the administrator saves new central values
+- **THEN** the inheriting manager uses the new central values
+- **AND** the dedicated manager keeps its own values
+
+#### Scenario: Removing a dedicated entry applies the current global values
+
+- **GIVEN** a running manager whose dedicated settings differ from the current central values
+- **WHEN** its dedicated entry is removed, from the dashboard or Home Assistant
+- **THEN** the manager uses the current central values without a restart
+
 ### Requirement: One declared field table
 
 Every setting SHALL be declared once with its type, bounds, step and unit, and that single

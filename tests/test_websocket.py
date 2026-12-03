@@ -19,15 +19,21 @@ from __future__ import annotations
 
 from typing import Any
 
+from types import SimpleNamespace
+
 import pytest
 
 from custom_components.vtherm_follow_device_changes import config_store
+from custom_components.vtherm_follow_device_changes import async_setup, registry
+from custom_components.vtherm_follow_device_changes.manager import FollowManager
 from custom_components.vtherm_follow_device_changes.const import (
     ATTR_WS_ENTRY_ID,
+    ATTR_WS_APPLIED,
     ATTR_WS_ERRORS,
     ATTR_WS_FIELDS,
     ATTR_WS_SAVED,
     ATTR_WS_SCOPE,
+    ATTR_WS_TARGET_SCOPE,
     ATTR_WS_THERMOSTAT,
     ATTR_WS_VALUES,
     CONF_CANDIDATE_DELAY_SEC,
@@ -38,6 +44,8 @@ from custom_components.vtherm_follow_device_changes.const import (
     DEFAULT_OPTIONS,
     DOMAIN,
     ERR_NO_CONFIG_ENTRY,
+    ERR_INVALID_TARGET,
+    ERR_STALE_CONFIG,
     ERR_OUT_OF_RANGE,
     ERR_UNKNOWN_FIELD,
     GLOBAL_ENTRY_UNIQUE_ID,
@@ -46,6 +54,7 @@ from custom_components.vtherm_follow_device_changes.const import (
     SCOPE_GLOBAL,
     WS_GET_CONFIG,
     WS_SAVE_CONFIG,
+    WS_SET_SCOPE,
 )
 from custom_components.vtherm_follow_device_changes.websocket import (
     async_register_commands,
@@ -62,6 +71,7 @@ class FakeConnection:
     def __init__(self) -> None:
         self.results: list[tuple[Any, Any]] = []
         self.errors: list[tuple[Any, str, str]] = []
+        self.user = SimpleNamespace(is_admin=True)
 
     def send_result(self, msg_id: Any, result: Any) -> None:
         """Record a successful answer."""
@@ -98,12 +108,17 @@ def global_entry(hass: Any, make_entry: Any) -> Any:
 
 
 @pytest.fixture
-def dedicated_entry(hass: Any, make_entry: Any) -> Any:
+def vtherm_entry(register_thermostat_entry: Any) -> Any:
+    return register_thermostat_entry(UID)
+
+
+@pytest.fixture
+def dedicated_entry(hass: Any, make_entry: Any, vtherm_entry: Any) -> Any:
     """A dedicated entry for ``UID``, with one value differing from its default."""
     values = {**DEFAULT_OPTIONS, CONF_CANDIDATE_DELAY_SEC: 9}
-    data = config_store.build_entry_data(values, UID)
+    data = config_store.build_entry_data(values, vtherm_entry.entry_id)
     entry = make_entry(
-        unique_id=f"{config_store.DEDICATED_UNIQUE_ID_PREFIX}{UID}", data=data
+        unique_id=f"{config_store.DEDICATED_UNIQUE_ID_PREFIX}{vtherm_entry.entry_id}", data=data
     )
     return hass.config_entries.async_add(entry)
 
@@ -121,9 +136,15 @@ async def _save(
     connection: FakeConnection,
     values: dict[str, Any],
     thermostat: str | None = None,
+    *,
+    entry_id: str | None = None,
 ) -> None:
     """Run the write command with a batch of values."""
-    msg: dict[str, Any] = {"id": 2, "type": WS_SAVE_CONFIG, ATTR_WS_VALUES: values}
+    msg: dict[str, Any] = {
+        "id": 2, "type": WS_SAVE_CONFIG, ATTR_WS_VALUES: values,
+        ATTR_WS_SCOPE: SCOPE_DEDICATED if thermostat else SCOPE_GLOBAL,
+        ATTR_WS_ENTRY_ID: entry_id or config_store.resolve_effective(hass, thermostat).entry_id or "missing",
+    }
     if thermostat is not None:
         msg[ATTR_WS_THERMOSTAT] = thermostat
     await ws_save_config(hass, connection, msg)
@@ -135,23 +156,23 @@ async def _save(
 
 
 async def test_the_read_command_returns_the_effective_values(
-    hass: Any, connection: FakeConnection, dedicated_entry: Any
+    hass: Any, connection: FakeConnection, dedicated_entry: Any, vtherm_entry: Any
 ) -> None:
     """A thermostat with its own entry answers with that entry's values."""
-    await _get(hass, connection, UID)
+    await _get(hass, connection, vtherm_entry.entry_id)
 
     result = connection.last_result
-    assert result[ATTR_WS_THERMOSTAT] == UID
+    assert result[ATTR_WS_THERMOSTAT] == vtherm_entry.entry_id
     assert result[ATTR_WS_SCOPE] == SCOPE_DEDICATED
     assert result[ATTR_WS_ENTRY_ID] == dedicated_entry.entry_id
     assert result[ATTR_WS_VALUES][CONF_CANDIDATE_DELAY_SEC] == 9
 
 
 async def test_the_read_command_reports_the_global_scope(
-    hass: Any, connection: FakeConnection, global_entry: Any
+    hass: Any, connection: FakeConnection, global_entry: Any, vtherm_entry: Any
 ) -> None:
     """A thermostat with no entry of its own answers with the global values."""
-    await _get(hass, connection, UID)
+    await _get(hass, connection, vtherm_entry.entry_id)
 
     result = connection.last_result
     assert result[ATTR_WS_SCOPE] == SCOPE_GLOBAL
@@ -162,10 +183,10 @@ async def test_the_read_command_reports_the_global_scope(
 
 
 async def test_the_read_command_reports_the_defaults_with_no_entry(
-    hass: Any, connection: FakeConnection
+    hass: Any, connection: FakeConnection, vtherm_entry: Any
 ) -> None:
     """An installation with no entry answers with the built-in values, not an error."""
-    await _get(hass, connection, UID)
+    await _get(hass, connection, vtherm_entry.entry_id)
 
     result = connection.last_result
     assert result[ATTR_WS_SCOPE] == SCOPE_DEFAULTS
@@ -272,15 +293,117 @@ async def test_a_refused_batch_still_carries_the_current_values(
 
 
 async def test_a_write_targets_the_dedicated_entry(
-    hass: Any, connection: FakeConnection, dedicated_entry: Any
+    hass: Any, connection: FakeConnection, dedicated_entry: Any, vtherm_entry: Any
 ) -> None:
     """A thermostat with its own entry has that entry written, not the global one."""
-    await _save(hass, connection, {CONF_OFF_SETTLE_DELAY_SEC: 40}, UID)
+    await _save(hass, connection, {CONF_OFF_SETTLE_DELAY_SEC: 40}, vtherm_entry.entry_id)
 
     result = connection.last_result
     assert result[ATTR_WS_SAVED] is True
     assert result[ATTR_WS_SCOPE] == SCOPE_DEDICATED
     assert dedicated_entry.data[CONF_OFF_SETTLE_DELAY_SEC] == 40
+
+
+@pytest.mark.parametrize("command", [WS_GET_CONFIG, WS_SAVE_CONFIG, WS_SET_SCOPE])
+def test_dispatcher_refuses_non_admin(hass, connection, command):
+    async_register_commands(hass)
+    handler, _schema = hass.data["websocket_api"][command]
+    connection.user.is_admin = False
+    with pytest.raises(PermissionError):
+        handler(hass, connection, {"id": 1})
+    assert not connection.results
+
+
+async def test_invalid_or_stale_target_never_writes_central(
+    hass, connection, global_entry, vtherm_entry
+):
+    changes = {CONF_CANDIDATE_DELAY_SEC: 20}
+    await _save(hass, connection, changes, "unknown")
+    assert connection.errors[-1][1] == ERR_INVALID_TARGET
+    await _save(hass, connection, changes, vtherm_entry.entry_id, entry_id="removed-entry")
+    assert connection.errors[-1][1] == ERR_STALE_CONFIG
+    assert global_entry.data[CONF_CANDIDATE_DELAY_SEC] == 5
+
+
+@pytest.mark.parametrize("external_removal", [True, False])
+async def test_scope_and_runtime_after_removal(
+    hass, connection, global_entry, vtherm_entry, register_thermostat_entry, external_removal
+):
+    await async_setup(hass, {})
+    uid = vtherm_entry.entry_id
+    other_uid = register_thermostat_entry("other").entry_id
+    first = FollowManager(SimpleNamespace(unique_id=uid), hass)
+    second = FollowManager(SimpleNamespace(unique_id=other_uid), hass)
+    first.post_init({})
+    second.post_init({})
+    handler, _schema = hass.data["websocket_api"][WS_SET_SCOPE]
+    await handler(hass, connection, {
+        "id": 3, ATTR_WS_THERMOSTAT: uid, ATTR_WS_ENTRY_ID: global_entry.entry_id,
+        ATTR_WS_SCOPE: SCOPE_GLOBAL, ATTR_WS_TARGET_SCOPE: SCOPE_DEDICATED,
+    })
+    dedicated = connection.last_result
+    assert dedicated[ATTR_WS_SCOPE] == SCOPE_DEDICATED
+    assert dedicated[ATTR_WS_VALUES] == dict(DEFAULT_OPTIONS)
+    assert dedicated[ATTR_WS_APPLIED] is True
+    await _save(hass, connection, {CONF_CANDIDATE_DELAY_SEC: 10}, uid)
+    await _save(hass, connection, {CONF_CANDIDATE_DELAY_SEC: 15})
+    assert first.values[CONF_CANDIDATE_DELAY_SEC] == 10
+    assert second.values[CONF_CANDIDATE_DELAY_SEC] == 15
+    if external_removal:
+        await hass.config_entries.async_remove(dedicated[ATTR_WS_ENTRY_ID])
+    else:
+        await handler(hass, connection, {
+            "id": 4, ATTR_WS_THERMOSTAT: uid, ATTR_WS_ENTRY_ID: dedicated[ATTR_WS_ENTRY_ID],
+            ATTR_WS_SCOPE: SCOPE_DEDICATED, ATTR_WS_TARGET_SCOPE: SCOPE_GLOBAL,
+        })
+        assert connection.last_result[ATTR_WS_SCOPE] == SCOPE_GLOBAL
+        assert connection.last_result[ATTR_WS_ENTRY_ID] == global_entry.entry_id
+        assert connection.last_result[ATTR_WS_APPLIED] is True
+    await hass.async_drain()
+    assert first.values[CONF_CANDIDATE_DELAY_SEC] == 15
+    assert second.values[CONF_CANDIDATE_DELAY_SEC] == 15
+    assert hass.config_entries.async_get_entry(dedicated[ATTR_WS_ENTRY_ID]) is None
+    await _save(hass, connection, {CONF_CANDIDATE_DELAY_SEC: 22}, uid,
+                entry_id=dedicated[ATTR_WS_ENTRY_ID])
+    assert connection.errors[-1][1] == ERR_STALE_CONFIG
+    assert global_entry.data[CONF_CANDIDATE_DELAY_SEC] == 15
+
+
+async def test_scope_reports_persisted_entry_that_failed_to_load(
+    hass, connection, global_entry, vtherm_entry, monkeypatch
+):
+    from homeassistant.config_entries import ConfigEntryState
+
+    await async_setup(hass, {})
+    add = hass.config_entries.async_add
+
+    async def fail_setup(entry):
+        add(entry)
+        entry.state = ConfigEntryState.SETUP_ERROR
+
+    monkeypatch.setattr(hass.config_entries, "async_add", fail_setup)
+    handler, _schema = hass.data["websocket_api"][WS_SET_SCOPE]
+    await handler(hass, connection, {
+        "id": 3, ATTR_WS_THERMOSTAT: vtherm_entry.entry_id,
+        ATTR_WS_ENTRY_ID: global_entry.entry_id, ATTR_WS_SCOPE: SCOPE_GLOBAL,
+        ATTR_WS_TARGET_SCOPE: SCOPE_DEDICATED,
+    })
+    result = connection.last_result
+    assert result[ATTR_WS_SCOPE] == SCOPE_DEDICATED
+    assert result[ATTR_WS_APPLIED] is False
+    assert hass.config_entries.async_get_entry(result[ATTR_WS_ENTRY_ID]) is not None
+    await hass.async_drain()
+
+
+async def test_successful_storage_reports_runtime_failure(hass, connection, global_entry):
+    async def fail():
+        raise RuntimeError("runtime failure")
+
+    registry.register_manager(hass, "vt-test", SimpleNamespace(async_on_configuration_changed=fail))
+    await _save(hass, connection, {CONF_CANDIDATE_DELAY_SEC: 23})
+    assert connection.last_result[ATTR_WS_SAVED] is True
+    assert connection.last_result[ATTR_WS_APPLIED] is False
+    assert global_entry.data[CONF_CANDIDATE_DELAY_SEC] == 23
 
 
 async def test_a_write_with_no_owning_entry_is_refused(
@@ -331,26 +454,26 @@ async def test_the_write_command_delegates_validation_to_the_store(
 
 
 def test_the_commands_are_registered_once(hass: Any) -> None:
-    """A reload registers the two commands and does not duplicate them."""
+    """A reload does not duplicate the commands."""
     async_register_commands(hass)
     first = dict(hass.data.get("websocket_api", {}))
     async_register_commands(hass)
     second = dict(hass.data.get("websocket_api", {}))
 
-    assert set(first) == {WS_GET_CONFIG, WS_SAVE_CONFIG}
+    assert set(first) == {WS_GET_CONFIG, WS_SAVE_CONFIG, WS_SET_SCOPE}
     assert second == first
 
 
 def test_the_dedicated_entry_target_is_read_from_its_data(
-    dedicated_entry: Any, global_entry: Any
+    dedicated_entry: Any, global_entry: Any, vtherm_entry: Any
 ) -> None:
     """A dedicated entry names its thermostat; the global one names none."""
     from custom_components.vtherm_follow_device_changes.websocket import (
         targeted_thermostat,
     )
 
-    assert targeted_thermostat(dedicated_entry) == UID
-    assert dedicated_entry.data[CONF_TARGET_VTHERM] == UID
+    assert targeted_thermostat(dedicated_entry) == vtherm_entry.entry_id
+    assert dedicated_entry.data[CONF_TARGET_VTHERM] == vtherm_entry.entry_id
     assert targeted_thermostat(global_entry) is None
 
 

@@ -38,9 +38,11 @@ function contextOf(
     attributes: Readonly<Record<string, unknown>> = {},
 ): ThermostatVisibilityContext {
     host.hass.setState("climate.living_room", "heat", attributes);
+    host.hass.setDevice({ id: "vt-device", identifiers: [["versatile_thermostat", "vt-entry"]] });
+    host.hass.setEntity({ entity_id: "climate.living_room", device_id: "vt-device", platform: "versatile_thermostat" });
     return {
         hass: host.hass,
-        thermostatId: "climate.living_room",
+        thermostatId: "vt-entry",
         thermostatType: "over_climate",
         values: {},
         centralValues: {},

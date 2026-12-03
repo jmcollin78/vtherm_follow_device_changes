@@ -19,12 +19,8 @@
  * 5. anything else is **applied**: a candidate is armed and, after the debounce,
  *    one command is sent, consuming one unit of the budget.
  *
- * What the scenario deliberately does not do is simulate. It does not model the
- * thermostat's intention changing mid-flight, protections, or a candidate
- * cancelled because a *different* value replaced it before its deadline — that
- * last omission is the reason each applied report gets its own command, which is
- * what lets the budget setting be read off the drawing. The scenario is
- * schematic, and the comment above each rule says so.
+ * The scenario models candidate deadlines and replacement on one illustrative
+ * device. The reference setpoint and other thermostat protections are fixed.
  *
  * Every value is bounded before it is used. A draft is not a stored
  * configuration: a field can be empty while it is typed and a number can sit
@@ -52,7 +48,7 @@ import {
 const SCENARIO_THIRD_CHANGE = 2 * SCENARIO_CLEAR_CHANGE;
 
 /** When the thermostat sends its OFF command, in seconds. */
-export const OFF_SENT_AT_SEC = 30;
+export const OFF_SENT_AT_SEC = 80;
 
 /**
  * The nominal width of the time axis, in seconds.
@@ -60,7 +56,7 @@ export const OFF_SENT_AT_SEC = 30;
  * The axis grows past it when a long debounce or a long window would push a
  * marker beyond, so nothing is ever drawn off the drawing.
  */
-export const SCENARIO_SPAN_SEC = 50;
+export const SCENARIO_SPAN_SEC = 105;
 
 /**
  * The widest debounce the drawing represents, in seconds.
@@ -139,6 +135,7 @@ export interface ScenarioOff {
 
 /** The whole scenario, as the drawing consumes it. */
 export interface Scenario {
+    readonly delaySec: number;
     /** The reports, in time order. */
     readonly reports: readonly ScenarioReport[];
     /** The induced commands, in time order. */
@@ -179,14 +176,11 @@ const REPORTS: readonly FixedReport[] = [
     { atSec: 3, value: SCENARIO_LAST_SENT + SCENARIO_AMBIGUOUS_OFFSET },
     { atSec: 8, value: SCENARIO_LAST_SENT + SCENARIO_CLEAR_CHANGE },
     { atSec: 11, value: SCENARIO_LAST_SENT + SCENARIO_CLEAR_CHANGE },
-    { atSec: 15, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE },
-    { atSec: 19, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE + 1 },
-    { atSec: 23, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE + 2 },
-    { atSec: 32, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE + 3 },
-    // A late report, beyond the built-in window: it is what lets a wider window
-    // visibly capture one more event than a narrow one, rather than the band
-    // merely changing width while every report keeps its verdict.
-    { atSec: 41, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE + 4 },
+    { atSec: 20, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE },
+    { atSec: 35, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE + 1 },
+    { atSec: 49, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE + 2 },
+    { atSec: OFF_SENT_AT_SEC + 2, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE + 3 },
+    { atSec: OFF_SENT_AT_SEC + 11, value: SCENARIO_LAST_SENT + SCENARIO_THIRD_CHANGE + 4 },
 ];
 
 /** The index of the report that repeats the previous one verbatim. */
@@ -306,17 +300,33 @@ export function computeScenario(raw: Readonly<Record<string, unknown>>): Scenari
  * @returns The scenario, ready to draw.
  */
 export function buildScenario(values: ScenarioValues): Scenario {
-    const arming = armingIndices(values.restartOnDuplicate);
     const reports: ScenarioReport[] = [];
     const commands: ScenarioCommand[] = [];
     let consumed = 0;
+    let pending: { index: number; report: FixedReport } | undefined;
+
+    const advanceTo = (atSec: number) => {
+        if (pending === undefined || pending.report.atSec + values.candidateDelaySec > atSec) return;
+        commands.push(commandFor(pending.report, values.candidateDelaySec, pending.index));
+        consumed += 1;
+        pending = undefined;
+    };
+
+    const replacePending = () => {
+        if (!pending) return;
+        const previous = reports[pending.index];
+        if (previous) reports[pending.index] = { ...previous, verdict: "dropped" };
+        pending = undefined;
+    };
 
     for (const [index, report] of REPORTS.entries()) {
+        advanceTo(report.atSec);
         let verdict: Verdict;
         let neutralizedBy: ConfigKey | null = null;
 
         // 1. The echo of the last sent value carries no new intention.
         if (report.value === SCENARIO_LAST_SENT) {
+            replacePending();
             verdict = "echo";
         }
         // 2. Within the tolerance, a report cannot be told from a rounding artefact.
@@ -325,33 +335,25 @@ export function buildScenario(values: ScenarioValues): Scenario {
             Math.abs(report.value - SCENARIO_LAST_SENT) <=
                 values.ambiguityStepRatio * SCENARIO_STEP
         ) {
+            replacePending();
             verdict = "ambiguous";
         }
         // 3. Inside the window opened by an OFF command, a report says nothing.
         else if (insideOffWindow(report.atSec, values.offSettleDelaySec)) {
+            replacePending();
             verdict = "settling";
         }
-        // 4. An exhausted budget induces nothing more.
-        else if (!arming.has(index) && index === DUPLICATE_INDEX) {
-            // The repeated report arms nothing: either the deadline is not
-            // restarted, and the candidate of the report it repeats still applies,
-            // or it is restarted, and this report takes that candidate's command
-            // over. Either way no *new* command is induced here.
-            verdict = values.restartOnDuplicate ? "applied" : "ignored";
-            if (!values.restartOnDuplicate) {
-                neutralizedBy = CONF_RESTART_CANDIDATE_ON_DUPLICATE;
-            }
-        } else if (consumed >= values.maxInducedCommands) {
+        else if (consumed >= values.maxInducedCommands) {
             verdict = "budget_exhausted";
         }
-        // 5. Otherwise the report arms a candidate, and one command follows.
-        else if (arming.has(index)) {
-            verdict = "applied";
-            consumed += 1;
-            commands.push(commandFor(report, values.candidateDelaySec, index));
+        else if (pending?.report.value === report.value && !values.restartOnDuplicate) {
+            verdict = "ignored";
+            neutralizedBy = CONF_RESTART_CANDIDATE_ON_DUPLICATE;
+        } else if (index === DUPLICATE_INDEX && !pending && commands.at(-1)?.key === index - 1) {
+            verdict = "echo";
         } else {
-            // A report whose candidate is superseded by a restarted duplicate:
-            // still adopted, its command drawn from the report that restarted it.
+            replacePending();
+            pending = { index, report };
             verdict = "applied";
         }
 
@@ -373,6 +375,8 @@ export function buildScenario(values: ScenarioValues): Scenario {
         });
     }
 
+    // Let the last accepted report complete when the frozen input ends.
+    advanceTo(Infinity);
     // The axis grows rather than clipping a marker: a long debounce pushes the
     // last command past the nominal span, and it must still be drawn.
     const lastCommand = commands.at(-1);
@@ -383,8 +387,9 @@ export function buildScenario(values: ScenarioValues): Scenario {
     );
 
     return {
+        delaySec: values.candidateDelaySec,
         reports,
-        commands: commands.sort((left, right) => left.atSec - right.atSec),
+        commands,
         off: { atSec: OFF_SENT_AT_SEC, windowSec: values.offSettleDelaySec },
         spanSec,
     };
@@ -445,35 +450,4 @@ function numberOf(value: unknown): number | undefined {
         return Number.isFinite(parsed) ? parsed : undefined;
     }
     return undefined;
-}
-
-/**
- * The reports that arm a candidate, and so produce at most one command each.
- *
- * The repeated report is the interesting case. Without a restart it arms
- * nothing — the candidate of the report it repeats still applies, so the pair
- * produces **one** command — and with a restart it takes that candidate over, so
- * the report it repeats no longer arms one. In both cases the pair yields a
- * single command; only its position differs, which is precisely what the setting
- * is meant to show.
- *
- * @param restartOnDuplicate - Whether an identical repeat restarts the debounce.
- */
-function armingIndices(restartOnDuplicate: boolean): ReadonlySet<number> {
-    const indices = new Set<number>();
-    for (const [index] of REPORTS.entries()) {
-        if (index === DUPLICATE_INDEX) {
-            // The repeat arms the candidate only when it takes it over.
-            if (restartOnDuplicate) {
-                indices.add(index);
-            }
-            continue;
-        }
-        if (index === DUPLICATE_INDEX - 1 && restartOnDuplicate) {
-            // Its candidate is superseded by the restarted repeat.
-            continue;
-        }
-        indices.add(index);
-    }
-    return indices;
 }

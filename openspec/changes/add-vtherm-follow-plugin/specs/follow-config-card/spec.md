@@ -99,6 +99,46 @@ and a reload SHALL NOT apply an unsaved draft.
 - **WHEN** the page is reloaded without saving
 - **THEN** the thermostat still uses its effective configuration
 
+### Requirement: Thermostat page switches between central and dedicated configuration
+
+The thermostat page SHALL display inherited central values read-only and offer an explicit
+action to personalize them. Dedicated values SHALL be editable on the thermostat page. The
+central page SHALL remain the only dashboard page that edits the global entry.
+
+#### Scenario: Personalizing preserves effective values
+
+- **GIVEN** a thermostat inheriting the global entry
+- **WHEN** an administrator chooses to personalize it
+- **THEN** its dedicated entry copies the currently stored effective values
+- **AND** the card becomes editable without changing either thermostat's effective values
+
+#### Scenario: Returning to central requires confirmation
+
+- **GIVEN** a thermostat with dedicated settings
+- **WHEN** an administrator confirms returning to central
+- **THEN** only that dedicated entry is removed and the current central values take effect
+- **AND** the other thermostats and the activation switch are unchanged
+- **AND** cancelling the confirmation keeps the entry and any draft unchanged
+
+#### Scenario: Scope and value changes are separate
+
+- **WHEN** the administrator changes scope
+- **THEN** the action takes effect independently of Save and Discard
+- **AND** a dirty draft is not discarded without an explicit warning and confirmation
+
+### Requirement: Asynchronous responses stay with their originating form
+
+Responses to reads, saves and scope changes SHALL NOT update a form after its target changes
+or the form is detached. An in-flight mutation SHALL prevent new edits and conflicting
+actions. The card SHALL isolate form events from the dashboard's draft and show a useful
+loading or unavailable state when Home Assistant controls cannot be used.
+
+#### Scenario: An old read cannot overwrite a new target
+
+- **GIVEN** a read is pending for thermostat A
+- **WHEN** the user navigates to thermostat B and the old read completes
+- **THEN** B's form retains B's values
+
 ### Requirement: Saving writes only the edited fields
 
 Saving SHALL send the changed fields only, SHALL NOT write a field the user did not edit, and
@@ -192,8 +232,8 @@ and the scenario SHALL NOT change between two renderings for the same values.
 
 The drawing SHALL place time on the horizontal axis, SHALL represent every event of the
 scenario reported by the equipment as an upward marker, and every command sent by the
-thermostat to the equipment as a downward marker, with one verdict written next to every
-upward marker.
+thermostat to the equipment as a downward marker, with one verdict attached to every
+upward marker and listed in a keyed legend that remains legible at narrow widths.
 
 #### Scenario: Upward markers for device reports
 
@@ -205,10 +245,22 @@ upward marker.
 - **WHEN** the drawing is rendered
 - **THEN** each command of the scenario is drawn as a downward marker positioned by its time
 
+#### Scenario: A replaced candidate never produces a command
+
+- **GIVEN** a different admissible report arrives before a candidate's deadline
+- **WHEN** the drawing is rendered
+- **THEN** only the surviving candidate can produce a command or consume budget
+
+#### Scenario: The diagram is visible in the dashboard
+
+- **WHEN** the card is opened in a browser with the dashboard's light or dark theme
+- **THEN** the axis, markers and active window are visible inside the card
+- **AND** the labels and drawing remain legible on a narrow screen
+
 #### Scenario: A verdict per report
 
 - **WHEN** the drawing is rendered
-- **THEN** every upward marker carries exactly one verdict label
+- **THEN** every upward marker has exactly one verdict label and a matching visible legend entry
 
 #### Scenario: Budget counter on commands
 

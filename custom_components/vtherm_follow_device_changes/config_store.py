@@ -26,6 +26,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from vtherm_api.log_collector import get_vtherm_logger
 
+from . import registry
 from .const import (
     CONF_TARGET_VTHERM,
     CONFIG_FIELD_BY_KEY,
@@ -229,18 +230,50 @@ def _build_global_entry() -> ConfigEntry:
     and turns ``data`` into an immutable mapping. Every argument is supplied here
     so the construction works on a real core and on the test stub alike.
     """
+    return _build_entry(GLOBAL_ENTRY_TITLE, GLOBAL_ENTRY_UNIQUE_ID, build_entry_data(DEFAULT_OPTIONS))
+
+
+def _build_entry(title: str, unique_id: str, data: dict[str, Any]) -> ConfigEntry:
     return ConfigEntry(
         domain=DOMAIN,
-        data=build_entry_data(DEFAULT_OPTIONS),
+        data=data,
         options={},
-        title=GLOBAL_ENTRY_TITLE,
-        unique_id=GLOBAL_ENTRY_UNIQUE_ID,
+        title=title,
+        unique_id=unique_id,
         source="user",
         minor_version=1,
         version=1,
         discovery_keys={},
         subentries_data=None,
     )
+
+
+def build_dedicated_entry(hass: Any, vtherm_uid: str, title: str) -> ConfigEntry:
+    """Construct the same entry that the interactive config flow creates."""
+    seed = make_dedicated_entry(hass, vtherm_uid, title)
+    return _build_entry(seed.title, seed.unique_id, seed.data)
+
+
+async def async_refresh_managers(hass: Any, changed_entry: ConfigEntry) -> bool:
+    """Refresh only managers whose settings the changed entry can affect."""
+    target = changed_entry.data.get(CONF_TARGET_VTHERM)
+    global_entry = is_global_entry(changed_entry)
+    if not global_entry and not isinstance(target, str):
+        return True
+
+    applied = True
+    for uid, manager in list(registry.managers(hass).items()):
+        if global_entry:
+            if get_dedicated_entry(hass, uid) is not None:
+                continue
+        elif uid != target:
+            continue
+        try:
+            await manager.async_on_configuration_changed()
+        except Exception:  # Bound failures to this manager and report partial application.
+            applied = False
+            _LOGGER.exception("%s: settings could not be applied to VTherm %s", DOMAIN, uid)
+    return applied
 
 
 # ---------------------------------------------------------------------------

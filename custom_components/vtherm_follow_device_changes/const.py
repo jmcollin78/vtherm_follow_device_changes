@@ -473,6 +473,12 @@ WS_GET_CONFIG = f"{DOMAIN}/config/get"
 
 #: WebSocket command writing a validated batch of values.
 WS_SAVE_CONFIG = f"{DOMAIN}/config/save"
+WS_SET_SCOPE = f"{DOMAIN}/config/scope"
+ATTR_WS_TARGET_SCOPE = "target_scope"
+ATTR_WS_APPLIED = "applied"
+ERR_INVALID_TARGET = "invalid_target"
+ERR_STALE_CONFIG = "stale_config"
+ERR_SCOPE_CHANGE = "scope_change_failed"
 
 #: Field of :data:`WS_GET_CONFIG` and :data:`WS_SAVE_CONFIG` naming the
 #: thermostat the values belong to. Absent means the installation-wide scope.
@@ -508,6 +514,8 @@ ERR_NO_CONFIG_ENTRY = "no_config_entry"
 #: registry survives the unload of this integration, so a second registration
 #: would be redundant.
 DATA_WS_REGISTERED = "ws_registered"
+DATA_CONFIG_LOCK = "config_lock"
+DATA_CONFIG_SUBSCRIBED = "config_subscribed"
 
 # ---------------------------------------------------------------------------
 # VTherm Dashboard contribution

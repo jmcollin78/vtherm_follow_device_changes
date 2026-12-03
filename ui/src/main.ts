@@ -20,9 +20,7 @@
  * installation, not to a thermostat, and it edits the global entry of the
  * integration. It therefore has no thermostat to check and is always offered, so
  * the installation-wide settings are reachable without opening a thermostat.
- * The same element serves it — the dashboard gives a `general_config`
- * contribution no thermostat identifier, which is how the card knows it is the
- * central page.
+ * A distinct central element serves it and shares the thermostat form.
  *
  * Placement is `last` for the card, so a configuration page whose anchor section
  * is missing still shows it at the end rather than hiding it.
@@ -30,7 +28,7 @@
 
 import {
     CORE_MENU_GROUPS,
-    ensureHaControls,
+    getEntryEntities,
     registerUiPlugin,
     type HookProps,
     type ThermostatVisibilityContext,
@@ -46,6 +44,7 @@ export const WIDGET_TAG = "vtherm-follow-device-changes-widget";
 
 /** The tag of the configuration card element. */
 export const CARD_TAG = "vtherm-follow-device-changes-card";
+export const CENTRAL_CARD_TAG = "vtherm-follow-device-changes-central-card";
 
 /**
  * Whether the policy supports this thermostat.
@@ -70,23 +69,18 @@ export function showsWidget(context: ThermostatVisibilityContext): boolean {
     if (!supportsThermostat(context)) {
         return false;
     }
-    const state = context.hass.states[context.thermostatId];
-    if (state === undefined) {
+    const climate = getEntryEntities(context.hass, context.thermostatId).climate;
+    const state = climate === undefined ? undefined : context.hass.states[climate];
+    if (state === undefined || state.state === "unavailable" || state.state === "unknown") {
         return false;
     }
-    return TRACE_ATTRIBUTE in state.attributes;
+    return Array.isArray(state.attributes[TRACE_ATTRIBUTE]);
 }
 
 /** The thermostat identifier a hook's props carry. */
 function thermostatOf(props: HookProps<"thermostat_widget" | "thermostat_config">): string {
     return props.thermostatId;
 }
-
-// The elements take the thermostat identifier as an attribute, so they are
-// linked to the hook's props by a property binding rather than by reflection.
-// The central page gets no identifier at all, which is what makes the card read
-// and write the global entry instead of one thermostat's.
-void ensureHaControls();
 
 /** Whether this module already registered, the SDK contract being one per load. */
 let registered = false;
@@ -137,7 +131,7 @@ export function install(): void {
             general_config: [
                 {
                     id: `${PLUGIN_ID}.general`,
-                    component: CARD_TAG,
+                    component: CENTRAL_CARD_TAG,
                     // No `visible`: this page belongs to the installation, not
                     // to a thermostat, so there is nothing to check.
                     save_actions: "component",
