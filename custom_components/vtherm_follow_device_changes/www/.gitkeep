@@ -1,0 +1,2 @@
+# The built UI bundle is written here by `npm run build` in `ui/` and committed,
+# because CI does not install Node. HACS ships this folder as-is.

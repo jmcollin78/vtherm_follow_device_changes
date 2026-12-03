@@ -1,0 +1,41 @@
+[project]
+name = "vtherm-follow-device-changes"
+version = "0.1.0"
+description = "Follow-device-changes plugin for Versatile Thermostat"
+readme = "README.md"
+requires-python = ">=3.13"
+license = { text = "MIT" }
+dependencies = [
+    "vtherm_api>=0.14.1",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=9.0",
+    "pytest-asyncio>=1.0",
+    # Required by vtherm_api at import time, and not provided by the test stubs
+    # (it is a real third-party dependency, not a Home Assistant module).
+    "aiohttp>=3.9",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# tests/conftest.py stubs the Home Assistant surface, so no HA install is
+# required. It loads the real vtherm_api from the sibling checkout
+# (../vtherm_api/src) or from an installed package.
+
+[tool.coverage.run]
+source = ["custom_components/vtherm_follow_device_changes"]
+omit = [
+    "custom_components/vtherm_follow_device_changes/www/*",
+]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]

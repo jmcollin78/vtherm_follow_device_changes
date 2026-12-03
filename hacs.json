@@ -1,0 +1,9 @@
+{
+  "name": "VTherm Follow Device Changes",
+  "content_in_root": false,
+  "render_readme": true,
+  "hide_default_branch": false,
+  "filename": "vtherm_follow_device_changes.zip",
+  "zip_release": true,
+  "homeassistant": "2026.11.0"
+}

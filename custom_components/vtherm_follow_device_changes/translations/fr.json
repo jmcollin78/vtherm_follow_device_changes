@@ -1,0 +1,42 @@
+{
+  "title": "VTherm Suivi des changements de l'appareil",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Réglages de suivi par défaut",
+        "description": "Ces valeurs s'appliquent à tous les thermostats qui n'ont pas de configuration dédiée. Elles sont créées avec les valeurs par défaut ; elles se modifient ensuite dans les options de l'intégration."
+      },
+      "thermostat": {
+        "title": "Thermostat",
+        "description": "Sélectionnez un thermostat pour lui donner ses propres réglages de suivi. Une configuration dédiée remplace entièrement les valeurs par défaut pour ce thermostat.",
+        "data": {
+          "target_entity": "Thermostat"
+        }
+      }
+    },
+    "error": {
+      "not_a_thermostat": "L'entité sélectionnée n'est pas un thermostat de l'intégration Versatile Thermostat.",
+      "invalid_entity": "Le thermostat sélectionné n'existe plus."
+    },
+    "abort": {
+      "already_configured": "Ce thermostat possède déjà une configuration de suivi dédiée.",
+      "global_already_configured": "Les réglages de suivi par défaut sont déjà configurés.",
+      "reconfigure_successful": "La configuration a été mise à jour."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Réglages du suivi",
+        "description": "Chaque valeur ci-dessous est déclarée une seule fois avec son type, ses bornes, son pas et son unité, et cette même déclaration pilote ce formulaire comme l'écriture depuis le tableau de bord."
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "follow_device_changes": {
+        "name": "Suivi des changements de l'appareil"
+      }
+    }
+  }
+}

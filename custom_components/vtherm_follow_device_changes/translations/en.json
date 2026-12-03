@@ -1,0 +1,42 @@
+{
+  "title": "VTherm Follow Device Changes",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Default follow settings",
+        "description": "These values apply to every thermostat that has no dedicated configuration. They are created with the built-in defaults; edit them later in the integration's options."
+      },
+      "thermostat": {
+        "title": "Thermostat",
+        "description": "Select a thermostat to give it its own follow settings. A dedicated configuration fully replaces the default values for that thermostat.",
+        "data": {
+          "target_entity": "Thermostat"
+        }
+      }
+    },
+    "error": {
+      "not_a_thermostat": "The selected entity is not a thermostat of the Versatile Thermostat integration.",
+      "invalid_entity": "The selected thermostat no longer exists."
+    },
+    "abort": {
+      "already_configured": "This thermostat already has a dedicated follow configuration.",
+      "global_already_configured": "The default follow settings are already configured.",
+      "reconfigure_successful": "The configuration was updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Follow settings",
+        "description": "Every value below is declared once with its type, bounds, step and unit, and the same declaration drives this form and the dashboard write path."
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "follow_device_changes": {
+        "name": "Follow device changes"
+      }
+    }
+  }
+}
