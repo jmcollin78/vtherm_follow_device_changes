@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from vtherm_api.log_collector import get_vtherm_logger
 
 from .const import (
     CONF_TARGET_VTHERM,
@@ -37,6 +38,7 @@ from .const import (
     ERR_NO_GLOBAL_ENTRY,
     ERR_OUT_OF_RANGE,
     ERR_UNKNOWN_FIELD,
+    GLOBAL_ENTRY_TITLE,
     GLOBAL_ENTRY_UNIQUE_ID,
     KIND_BOOLEAN,
     KIND_INTEGER,
@@ -44,6 +46,8 @@ from .const import (
     SCOPE_DEFAULTS,
     SCOPE_GLOBAL,
 )
+
+_LOGGER = get_vtherm_logger(__name__)
 
 #: Title of a dedicated entry, completed with the thermostat name.
 DEDICATED_TITLE = "Follow device changes — {}"
@@ -168,6 +172,75 @@ def get_dedicated_entry(hass: Any, vtherm_uid: str) -> ConfigEntry | None:
     """Return the entry dedicated to one thermostat, when it exists."""
     _, dedicated_entry = find_entries(hass, vtherm_uid)
     return dedicated_entry
+
+
+async def ensure_global_entry(hass: Any) -> ConfigEntry | None:
+    """Create the installation-wide defaults entry when it is missing.
+
+    The switch is created at install time and hosted by the global entry, so the
+    entry must exist as soon as the integration is set up: without it no switch
+    could be hosted, and the policy would have nowhere to resolve its defaults
+    from. The form of ``async_step_user`` and this function create the same
+    entry, so an installation begun through the UI and one begun by a setup are
+    indistinguishable afterwards.
+
+    An existing entry is returned untouched: creating a second one is impossible
+    (the unique id is fixed), and merging values into an existing entry would
+    silently rewrite an installation the user configured.
+
+    Returns:
+        The global entry, the pre-existing one or the one just created, or
+        ``None`` when Home Assistant refused to add it — a refusal is logged and
+        does not fail the setup, because the switch and the policy can still be
+        served from the built-in defaults while the entry is missing.
+    """
+    existing = get_global_entry(hass)
+    if existing is not None:
+        return existing
+
+    entry = _build_global_entry()
+    try:
+        # ``ConfigEntries.async_add`` is a coroutine on a real core and a plain
+        # call in the test stub. Awaiting only an awaitable keeps one code path
+        # for both instead of a test-only branch.
+        result = hass.config_entries.async_add(entry)
+        if hasattr(result, "__await__"):
+            await result
+    except Exception:  # pylint: disable=broad-except
+        # Home Assistant may refuse the add (a concurrent creation, an entry
+        # already present under the same id). Setup must not fail for that: the
+        # next setup retries, and the defaults keep the policy working meanwhile.
+        _LOGGER.exception(
+            "%s - the global entry could not be created; "
+            "the built-in defaults stay in force",
+            DOMAIN,
+        )
+        return get_global_entry(hass)
+    _LOGGER.debug("%s - global entry created", DOMAIN)
+    return entry
+
+
+def _build_global_entry() -> ConfigEntry:
+    """Build the global entry, with the arguments the real constructor requires.
+
+    ``ConfigEntry`` takes its fields as keyword-only arguments, several of which
+    have no default (``data``, ``domain``, ``minor_version``, ``source``,
+    ``title``, ``unique_id``, ``version``, ``discovery_keys``, ``subentries_data``)
+    and turns ``data`` into an immutable mapping. Every argument is supplied here
+    so the construction works on a real core and on the test stub alike.
+    """
+    return ConfigEntry(
+        domain=DOMAIN,
+        data=build_entry_data(DEFAULT_OPTIONS),
+        options={},
+        title=GLOBAL_ENTRY_TITLE,
+        unique_id=GLOBAL_ENTRY_UNIQUE_ID,
+        source="user",
+        minor_version=1,
+        version=1,
+        discovery_keys={},
+        subentries_data=None,
+    )
 
 
 # ---------------------------------------------------------------------------

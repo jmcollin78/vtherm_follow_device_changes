@@ -20,6 +20,7 @@ itself), never by its title, which the user can change.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # Integration identity
@@ -33,6 +34,16 @@ DOMAIN = "vtherm_follow_device_changes"
 #: Domain of the thermostat integration the plugin serves.
 VT_DOMAIN = "versatile_thermostat"
 
+#: Config-entry key holding the thermostat type of a thermostat integration
+#: entry. The plugin reads it, never writes it: eligibility is a fact of the
+#: thermostat, not a setting of this integration.
+CONF_THERMOSTAT_TYPE = "thermostat_type"
+
+#: The only thermostat type that drives underlying ``climate`` entities, and
+#: therefore the only one the plugin serves. Valve regulation is *not* excluded:
+#: it is a regulation mode of an ``over_climate`` thermostat, not another type.
+THERMOSTAT_TYPE_CLIMATE = "thermostat_over_climate"
+
 # ---------------------------------------------------------------------------
 # Config entry shapes
 # ---------------------------------------------------------------------------
@@ -41,6 +52,10 @@ VT_DOMAIN = "versatile_thermostat"
 #: a fixed, installation-wide identifier, so the entry stays recognisable after
 #: a rename and a second global instance is impossible.
 GLOBAL_ENTRY_UNIQUE_ID = DOMAIN
+
+#: Title of the global entry, shown in the integrations list. It names the
+#: installation-wide defaults, never a thermostat.
+GLOBAL_ENTRY_TITLE = "VTherm Follow Device Changes"
 
 #: Key holding the targeted thermostat's unique id on a **dedicated** entry.
 #: It is not a setting; the field table never declares it.
@@ -52,9 +67,90 @@ CONF_TARGET_ENTITY = "target_entity"
 #: Prefix of a dedicated entry's unique id: ``<domain>-<thermostat unique id>``.
 DEDICATED_UNIQUE_ID_PREFIX = f"{DOMAIN}-"
 
-#: Title of the global entry. Display only: the entry is identified by its
-#: unique id, so renaming it changes nothing.
-GLOBAL_ENTRY_TITLE = "Follow device changes defaults"
+# ---------------------------------------------------------------------------
+# The follow switch
+# ---------------------------------------------------------------------------
+
+#: Platform of the per-thermostat switch.
+PLATFORM_SWITCH = "switch"
+
+#: Suffix of the switch unique id: ``<thermostat unique id>_follow_device_changes``.
+#: The thermostat unique id is the stable reference, so renaming the thermostat
+#: or its entity never changes the identity of the switch.
+ENTITY_SWITCH_SUFFIX = "follow_device_changes"
+
+#: Suffix of the **historical** unique id of the core switch this plugin takes
+#: over. Provenance: ``versatile_thermostat/switch.py`` builds
+#: ``f"{device_name}_follow_underlying_temp_change"``. The suffix is matched
+#: against registry entries of the thermostat device to find the identifier to
+#: adopt; the prefix is a *device name*, which the user can rename, so only the
+#: suffix is a reliable discriminator.
+HISTORICAL_SWITCH_UNIQUE_ID_SUFFIX = "_follow_underlying_temp_change"
+
+#: Key of the adoption flag stored in the entity registry options of the switch.
+#: Once set, the whole adoption path is skipped on later runs: the identifier is
+#: already the right one, whatever the historical entries look like by then.
+CONF_ENTITY_IDS_ADOPTED = "entity_ids_adopted"
+
+#: Translation key of the switch, used as its ``translation_key``.
+SWITCH_TRANSLATION_KEY = ENTITY_SWITCH_SUFFIX
+
+#: Delay before retrying an adoption that had to be deferred, in seconds. The
+#: previous implementation may still own the historical identifier until its own
+#: setup finishes; a retry shortly after is enough and does not need a reload.
+ADOPTION_RETRY_DELAY_SEC = 30
+
+#: How many times a deferred adoption is retried before giving up until the next
+#: registry change. The identifier is normally freed within the first retry; the
+#: bound exists so a thermostat whose identifier stays taken forever does not
+#: schedule a timer for the lifetime of the installation.
+ADOPTION_RETRY_MAX_ATTEMPTS = 5
+
+# ---------------------------------------------------------------------------
+# hass.data layout
+# ---------------------------------------------------------------------------
+
+#: Callbacks adding entities, by entry id then platform. The platform is set up
+#: for the global entry, and the creation of a switch is driven by the
+#: thermostat lifecycle, not by an entry of this integration.
+DATA_ADD_ENTITIES = "add_entities"
+
+#: Thermostats whose switch was created, with the id of the hosting entry.
+DATA_CREATED = "created"
+
+#: Live switches, by thermostat unique id.
+DATA_ENTITIES = "entities"
+
+#: Thermostats known to be ineligible, so a repeated load does not retry.
+DATA_INELIGIBLE = "ineligible"
+
+#: Live managers, by thermostat unique id.
+DATA_MANAGERS = "managers"
+
+#: Whether the feature-manager factory was already registered with
+#: ``vtherm_api``. It makes the registration idempotent across a reload: the
+#: shared registry survives the unload of this integration, so a second
+#: registration would be redundant, and an unconditional one would overwrite a
+#: factory another instance already put there.
+DATA_FACTORY_REGISTERED = "factory_registered"
+
+#: Entry ids currently loading, by id, so an unload knows whether another entry
+#: still hosts the switches. The switches belong to the global entry, but a
+#: dedicated entry unloading must leave them alone: only the **last** entry
+#: going away withdraws what this integration owns.
+DATA_ENTRIES = "entries"
+
+#: Entry ids currently unloading: a create triggered by a leftover event must
+#: not resurrect an entity of an entry that is going away.
+DATA_UNLOADING = "unloading"
+
+#: Pending adoption retries, by thermostat unique id: the canceller of the
+#: scheduled attempt and how many attempts were already made. A deferred adoption
+#: is retried on this timer, never by reloading the integration.
+DATA_ADOPTION_RETRIES = "adoption_retries"
+
+#: Unsubscribe callbacks of the lifecycle listeners, released on unload.
+DATA_UNSUBSCRIBERS = "unsubscribers"
 
 # ---------------------------------------------------------------------------
 # Config keys
@@ -119,6 +215,103 @@ ERR_INVALID_VALUES = "invalid_values"
 
 #: A dedicated entry cannot be seeded: no global entry exists.
 ERR_NO_GLOBAL_ENTRY = "no_global_entry"
+
+#: Error key raised when the identifier to adopt belongs to an unrelated entity.
+#: It is translated in both catalogues and names the conflicting entity.
+ERR_ENTITY_ID_CONFLICT = "entity_id_conflict"
+
+# ---------------------------------------------------------------------------
+# The policy manager
+# ---------------------------------------------------------------------------
+
+#: Stable name of the feature manager, and of its factory. It is the name the
+#: thermostat resolves the manager under, so it must not depend on the
+#: thermostat: one thermostat can host only one policy.
+MANAGER_NAME = "follow_device_changes"
+
+#: ``origin`` carried by every demand this plugin submits. The core echoes it as
+#: the ``command_cause`` of the induced commands, which is how the plugin
+#: recognises its own commands among the reports it receives.
+DEMAND_ORIGIN = "follow_device_changes"
+
+#: ``origin`` the core itself uses when it copies a device change. It is not this
+#: plugin's origin, so a command the core induced is not mistaken for one of ours.
+CORE_TRACKING_ORIGIN = "underlying_tracking"
+
+#: Key of the demand identifier stored alongside a pending candidate, so a
+#: command report can be matched with the decision that produced it.
+ATTR_DEMAND_ID = "demand_id"
+
+# ---------------------------------------------------------------------------
+# Decision verdicts
+# ---------------------------------------------------------------------------
+#
+# The vocabulary is **closed** and declared once: the trace, the logs and the
+# card's diagram all name a verdict with one of these strings, so a value cannot
+# mean two things depending on where it is read. ``trace.py`` imports this tuple
+# and refuses anything outside it, and the UI catalogue mirrors the keys.
+
+#: The observed change became the intention of the thermostat.
+VERDICT_APPLIED = "applied"
+
+#: The equipment reports the setpoint the thermostat last sent or recorded.
+VERDICT_ECHO = "echo"
+
+#: The setpoint is within the configured fraction of a step of the last sent one.
+VERDICT_AMBIGUOUS = "ambiguous"
+
+#: The setpoint arrives within the post-off window of that equipment.
+VERDICT_SETTLING = "settling"
+
+#: The setpoint is not a finite number, or lies outside the thermostat bounds.
+VERDICT_OUT_OF_BOUNDS = "out_of_bounds"
+
+#: The per-thermostat budget of induced commands is exhausted.
+VERDICT_BUDGET_EXHAUSTED = "budget_exhausted"
+
+#: The HVAC mode is not offered by the thermostat, or the other equipments are
+#: not aligned with the mode in force.
+VERDICT_NOT_ALIGNED = "not_aligned"
+
+#: The thermostat refuses external demands: a valve recalibration, a lock, or a
+#: startup still running. The policy is blind there and does not compensate.
+VERDICT_NOT_ACCEPTING = "not_accepting"
+
+#: The switch of the thermostat is off: the policy does not act.
+VERDICT_DISABLED = "disabled"
+
+#: The change is not a delivered transition between two usable states: an
+#: initialization, a restored state, an unavailability or a disappearance.
+VERDICT_IGNORED = "ignored"
+
+#: The candidate was replaced by a newer value, or discarded because the
+#: intention of the thermostat moved under it.
+VERDICT_DROPPED = "dropped"
+
+#: The core refused the demand, or raising an error while applying it.
+VERDICT_REFUSED = "refused"
+
+#: The verdicts, oldest semantic first. A verdict outside this tuple cannot be
+#: recorded: the trace would no longer be comparable with the card's diagram.
+VERDICTS: tuple[str, ...] = (
+    VERDICT_APPLIED,
+    VERDICT_ECHO,
+    VERDICT_AMBIGUOUS,
+    VERDICT_SETTLING,
+    VERDICT_OUT_OF_BOUNDS,
+    VERDICT_BUDGET_EXHAUSTED,
+    VERDICT_NOT_ALIGNED,
+    VERDICT_NOT_ACCEPTING,
+    VERDICT_DISABLED,
+    VERDICT_IGNORED,
+    VERDICT_DROPPED,
+    VERDICT_REFUSED,
+)
+
+#: How many decisions are kept per thermostat. The trace is read as a state
+#: attribute, hence copied into every state write: it is bounded so that the
+#: attribute stays small, and the most recent entries are the ones kept.
+TRACE_MAX_ENTRIES = 10
 
 # ---------------------------------------------------------------------------
 # Provenance of the debounce upper bound
@@ -245,3 +438,106 @@ DEFAULT_OPTIONS: dict[str, object] = {
     CONF_AMBIGUITY_STEP_RATIO: DEFAULT_AMBIGUITY_STEP_RATIO,
     CONF_RESTART_CANDIDATE_ON_DUPLICATE: DEFAULT_RESTART_CANDIDATE_ON_DUPLICATE,
 }
+
+# ---------------------------------------------------------------------------
+# Trace publication
+# ---------------------------------------------------------------------------
+
+#: Attribute key the trace is published under. It is **this integration's own
+#: key**, and the only key the plugin ever writes into the thermostat attributes.
+#:
+#: The prefix keeps it recognisable among the keys the thermostat integration
+#: publishes, and the suffix says what it holds. The key is deliberately *not*
+#: derived from the core: the core block this plugin replaces belongs to the
+#: core and disappears with it.
+ATTR_DECISION_TRACE = f"{DOMAIN}_trace"
+
+#: Attribute key of the removed core diagnostics block. The plugin **must never
+#: write it**: the core owns that name for as long as it exists, and a dashboard
+#: still looking for it must find nothing once the core no longer publishes it —
+#: which is the correct post-removal behaviour. The constant exists so the rule is
+#: declared once, and so a test can assert the plugin does not write the name.
+CORE_TRACKING_ATTRIBUTE_KEY = "underlying_temperature_tracking"
+
+# ---------------------------------------------------------------------------
+# WebSocket configuration API
+# ---------------------------------------------------------------------------
+
+#: WebSocket command returning the effective configuration of a thermostat, its
+#: scope and the declared field table the card draws.
+WS_GET_CONFIG = f"{DOMAIN}/config/get"
+
+#: WebSocket command writing a validated batch of values.
+WS_SAVE_CONFIG = f"{DOMAIN}/config/save"
+
+#: Field of :data:`WS_GET_CONFIG` and :data:`WS_SAVE_CONFIG` naming the
+#: thermostat the values belong to. Absent means the installation-wide scope.
+ATTR_WS_THERMOSTAT = "thermostat"
+
+#: Field of :data:`WS_SAVE_CONFIG` holding the values to write, by config key.
+ATTR_WS_VALUES = "values"
+
+#: Key of the per-field error map carried by a refused :data:`WS_SAVE_CONFIG`
+#: answer. The card places each code next to the field it names.
+ATTR_WS_ERRORS = "errors"
+
+#: Key of the ``saved`` boolean carried by every :data:`WS_SAVE_CONFIG` answer,
+#: so the card can tell a write from a refusal without inspecting the error map.
+ATTR_WS_SAVED = "saved"
+
+#: Key of the declared field descriptions carried by every configuration answer.
+ATTR_WS_FIELDS = "fields"
+
+#: Key of the scope label carried by every configuration answer.
+ATTR_WS_SCOPE = "scope"
+
+#: Key of the owning entry id carried by every configuration answer.
+ATTR_WS_ENTRY_ID = "entry_id"
+
+#: Error code carried by a :data:`WS_SAVE_CONFIG` refusal when no config entry
+#: owns the values to edit, so the card can tell "nothing to write" from a
+#: validation problem.
+ERR_NO_CONFIG_ENTRY = "no_config_entry"
+
+#: Whether the WebSocket commands were already registered with the shared
+#: registry. It makes the registration idempotent across a reload: the command
+#: registry survives the unload of this integration, so a second registration
+#: would be redundant.
+DATA_WS_REGISTERED = "ws_registered"
+
+# ---------------------------------------------------------------------------
+# VTherm Dashboard contribution
+# ---------------------------------------------------------------------------
+
+#: Domain of the optional Versatile Thermostat dashboard. It is an
+#: ``after_dependencies`` entry of the manifest and is never imported: the plugin
+#: only tests whether the component is loaded, and works without it.
+DASHBOARD_DOMAIN = "vtherm_dashboard"
+
+#: Versions of the dashboard this plugin supports. The lower bound carries the
+#: ``-0`` pre-release marker so that a beta of the same version is accepted: the
+#: dashboard is published as pre-releases before its first stable. The upper
+#: bound keeps the plugin on the 0.x contract, whose SDK is the one bundled in
+#: the module (``@vtherm/dashboard-sdk`` ``^0.2.0``).
+DASHBOARD_VERSION = ">=0.2.0-0,<1.0"
+
+#: URL under which the built bundle is served. The dashboard imports the module
+#: from here, so the path is owned by the plugin and never by the dashboard.
+STATIC_URL = f"/{DOMAIN}_static"
+
+#: Folder the ``ui/`` build writes the bundle into. It is committed, so an
+#: installation from HACS needs no build step.
+WWW_DIR = Path(__file__).parent / "www"
+
+#: File name of the committed bundle, relative to :data:`WWW_DIR`.
+UI_BUNDLE_NAME = "vtherm-follow-device-changes.js"
+
+#: ``hass.data`` key recording that the static path was registered. The route
+#: cannot be unregistered, so the flag only prevents a redundant registration on
+#: a reload; it is cleared with the rest of the domain data on unload.
+DATA_STATIC_PATH_REGISTERED = "static_path_registered"
+
+#: ``hass.data`` key recording that the UI contribution was declared to the
+#: dashboard. It is the flag an unload reads to know whether it has something to
+#: withdraw, so a reload withdraws then declares again instead of duplicating.
+DATA_UI_PLUGIN_REGISTERED = "ui_plugin_registered"

@@ -16,65 +16,456 @@
 
 ## 3. Thermometer switch, eligibility and identity adoption
 
-- [ ] 3.1 Implement `registry.py` eligibility plus `prepare_entity_ids`, which resolves a target identifier (historical identifier found in the live and deleted registry entries on the thermostat device, else a fresh slug), pre-registers the entity under the global entry with a suggested object id, then renames it to the target and stores an adoption flag; verify with tests for: existing identifier adopted, user-renamed identifier preserved, adoption idempotent across repeated runs, and never accepting a platform-suffixed identifier.
-- [ ] 3.2 Implement the deferral path: when the historical identifier is still owned by the previous implementation, create no entity, schedule a retry, and retry successfully once the identifier is free; verify with a test that simulates the identifier becoming free and asserts the switch appears with the exact target identifier and that no suffixed duplicate was ever created.
-- [ ] 3.3 Implement the conflict path: when the target identifier belongs to an unrelated entity, setup fails for that thermostat with an explicit error and leaves the other entity untouched; verify with a test asserting the error message identifies the conflicting entity.
-- [ ] 3.4 Implement `entity.py` and `switch.py`: one switch per eligible thermostat created at install without any dedicated entry, attached to the thermostat device, `entity_category` config, off when new, restoring via stored data → dedicated-entry seed → last state of the adopted identifier → off; verify with tests for a fresh switch being off, a restored switch staying on, and the switch being attached to the thermostat device rather than the integration's.
-- [ ] 3.5 Add eligibility tests: a thermostat over a climate gets a switch (valve regulation included); a thermostat over a switch and a thermostat over a valve get none; a thermostat created after installation gets its switch without reinstalling; a thermostat deleted or reconfigured to an incompatible type loses its switch while the others keep theirs.
-- [ ] 3.6 Wire the switch to the policy gate: turning it off stops the policy and discards a pending decision without touching the stored configuration, turning it on resumes with the effective configuration; verify with a test asserting the dedicated entry is unchanged across an off/on cycle.
+> **Terminé le 2026-12-03 — 6/6 tâches vérifiées, 27 tests dédiés.**
+>
+> La suite complète passe : **102 tests**. Chaque tâche est couverte par des
+> tests dans `tests/test_registry.py` (26) et `tests/test_switch_gate.py` (5, pour
+> 3.6). La robustesse a été contrôlée par mutation : supprimer le report
+> d'adoption fait échouer 5 tests, court-circuiter la gate du switch en fait
+> échouer 3.
+>
+> Deux invariants supplémentaires ont été implémentés pendant ce lot, parce que
+> sans eux le code ne tenait pas ses promesses :
+> * le retry est **borné** (`ADOPTION_RETRY_MAX_ATTEMPTS = 5`) et ne s'empile pas
+>   sur un même thermostat, sinon un identifiant pris par un tiers planifierait un
+>   timer pour la vie de l'installation ;
+> * l'**unload annule les retries en attente**, faute de quoi un timer expirant
+>   après le démontage recréerait une entité d'une intégration qui s'en va.
+>
+> Deux défauts de la session précédente ont été corrigés en passant :
+> `registry.py` avait perdu `ensure_all_entities` et `async_remove_controls`
+> (import cassé dans `switch.py` et `__init__.py`), et le stub `ExtraStoredData`
+> manquait dans `conftest.py`.
+
+- [x] 3.1 Implement `registry.py` eligibility plus `prepare_entity_ids`, which resolves a target identifier (historical identifier found in the live and deleted registry entries on the thermostat device, else a fresh slug), pre-registers the entity under the global entry with a suggested object id, then renames it to the target and stores an adoption flag; verify with tests for: existing identifier adopted, user-renamed identifier preserved, adoption idempotent across repeated runs, and never accepting a platform-suffixed identifier.
+- [x] 3.2 Implement the deferral path: when the historical identifier is still owned by the previous implementation, create no entity, schedule a retry, and retry successfully once the identifier is free; verify with a test that simulates the identifier becoming free and asserts the switch appears with the exact target identifier and that no suffixed duplicate was ever created.
+- [x] 3.3 Implement the conflict path: when the target identifier belongs to an unrelated entity, setup fails for that thermostat with an explicit error and leaves the other entity untouched; verify with a test asserting the error message identifies the conflicting entity.
+- [x] 3.4 Implement `entity.py` and `switch.py`: one switch per eligible thermostat created at install without any dedicated entry, attached to the thermostat device, `entity_category` config, off when new, restoring via stored data → dedicated-entry seed → last state of the adopted identifier → off; verify with tests for a fresh switch being off, a restored switch staying on, and the switch being attached to the thermostat device rather than the integration's.
+- [x] 3.5 Add eligibility tests: a thermostat over a climate gets a switch (valve regulation included); a thermostat over a switch and a thermostat over a valve get none; a thermostat created after installation gets its switch without reinstalling; a thermostat deleted or reconfigured to an incompatible type loses its switch while the others keep theirs.
+- [x] 3.6 Wire the switch to the policy gate: turning it off stops the policy and discards a pending decision without touching the stored configuration, turning it on resumes with the effective configuration; verify with a test asserting the dedicated entry is unchanged across an off/on cycle.
 
 ## 4. Policy engine
 
-- [ ] 4.1 Implement `factory.py` and the manager lifecycle: `name`, `supports` (thermostat over a climate only), `create`, `post_init`, and registration that is skipped when a manager of the same name already exists; verify with a test asserting registration happens once across a reload and that unsupported thermostats get no manager.
-- [ ] 4.2 Implement observation intake: act only on a real delivered transition between two usable states, ignore the initializing state, restored states, unavailable states and disappearance, and discard the pending candidate when the equipment disappears or becomes unavailable; verify with unit tests for each of those five cases.
-- [ ] 4.3 Implement the echo and ambiguity filters: an equal setpoint is an echo, a setpoint within `ambiguity_step_ratio` steps of the last sent one is ambiguous, the step comes from the equipment with the thermostat step as fallback, a ratio of zero keeps only the exact echo, and a first report without a reference is admissible; verify with unit tests including a zero-ratio case and a fallback-step case.
-- [ ] 4.4 Implement candidate validation: finite number only, refused outside the thermostat bounds, and a refusal leaves the pending state untouched; verify with unit tests for a non-finite value and an out-of-bounds value.
-- [ ] 4.5 Implement the post-off window from `last_off_sent_at` and `off_settle_delay_sec`, ordering-independent (a setpoint reported before the off report is also ignored), inactive at zero, and not triggered by the thermostat merely being off; verify with unit tests for those four behaviours.
-- [ ] 4.6 Implement the debounce: apply after `candidate_delay_sec`, do not restart on a repeated identical report, restart on a different value, drop the candidate when the intention revision moved, and submit the demand with `as_manual_gesture=True` and `echo_of_device_state=True`; verify with a fake-clock test asserting the deadline, the no-restart case, the replacement case, and that an adopted value is recorded as present so it is not sent back.
-- [ ] 4.7 Implement the timed-preset hold around the debounce: acquire the hold while the candidate is pending, release it when the candidate is decided, dropped or replaced, and proceed without it when the hold is unavailable; verify with a test asserting the hold is released in all three paths and that an expiration falling inside the debounce is not processed before the decision.
-- [ ] 4.8 Implement HVAC-mode adoption: only for a mode differing from both effective and requested mode and offered by the thermostat, requiring every other equipment to report the effective mode, refusing a mode forced by a protection, and discarding pending setpoint candidates on adoption; verify with unit tests for the aligned case, the misaligned case, the single-equipment case, the protection-forced case and the mode not offered.
-- [ ] 4.9 Implement mixed-report ordering: the mode is evaluated before the setpoint and a refused mode does not prevent the setpoint from being evaluated; verify with a unit test on a single report carrying both changes.
-- [ ] 4.10 Implement the after-send budget on the command-sent hook, bounded by `max_induced_commands`, shared per thermostat, not counting unsent commands, not counting ordinary thermostat commands, and reporting the ceiling reason; verify with unit tests for a budget of one, a budget of zero, an unsent command consuming nothing, and a user command not being blocked by an exhausted budget.
-- [ ] 4.11 Implement intention rearming on the external-command hook: a user-sourced command discards pending decisions and restores the budget, an internal operation does not, and an on/off cycle of the switch does not restore the budget; verify with unit tests for those three cases.
-- [ ] 4.12 Implement failure containment: an exception or a timeout in the observation handler is logged and leaves the thermostat's own behaviour unaffected; verify with a test injecting a raising handler and asserting the thermostat still processes its cycle.
-- [ ] 4.13 Add a test asserting the policy takes no decision while the thermostat reports `accepts_external_demands == False`, and that it never reads a recalibration flag to compensate.
+> **Terminé le 2026-12-03 — 13/13 tâches vérifiées, 56 tests dédiés.**
+>
+> La suite complète passe : **158 tests**. Les treize tâches sont couvertes par
+> `tests/test_policy.py`, qui suit l'ordre des tâches (4.1 → 4.13) pour qu'un
+> échec désigne directement la tâche fautive. Trois fichiers sont apparus :
+> `factory.py` (éligibilité et enregistrement idempotent), `manager.py` (le
+> moteur, ~900 lignes) et les constantes de verdict dans `const.py`.
+>
+> Le moteur ne garde **que quatre états** : le candidat en attente, le budget,
+> le dernier verdict et le sink de trace. Tout le reste est relu du thermostat à
+> chaque rapport (modes effectif et demandé, bornes, pas, diagnostics,
+> `accepts_external_demands`). C'est ce qui rend une décision purement
+> synchrone : elle ne peut pas attendre le debounce, donc un rapport tardif voit
+> toujours l'état réel et non un instantané périmé. Le debounce lui-même ne
+> décide rien ; il rappelle `_async_apply_candidate`, qui revalide tout depuis
+> zéro avant de soumettre.
+>
+> Un seul chemin mène à une demande : `_async_submit`, qui contient ses
+> exceptions et traduit chaque statut du contrat en verdict. Les six autres
+> sorties (écho, ambiguïté, hors bornes, fenêtre post-off, budget épuisé, mode
+> non aligné) sortent **avant** la soumission, donc un refus ne peut jamais
+> passer pour une application.
+>
+> Trois défauts trouvés en écrivant les tests, corrigés dans le lot :
+> 1. `ineligibility_reason` refusait en plus un thermostat dont la liste
+>    d'équipements était vide. Cette règle n'était pas dans la spec et refusait
+>    un thermostat pas encore initialisé, que le core aurait dû réévaluer plus
+>    tard ; elle est supprimée — le seul critère est le type de thermostat, fait
+>    stable de l'entrée.
+> 2. Le test « ne lit pas de drapeau de recalibration » cherchait la sous-chaîne
+>    dans le source et attrapait la phrase qui **explique** la fenêtre aveugle
+>    acceptée. Il analyse maintenant l'AST : ce sont les identifiants qui
+>    comptent, pas la prose.
+> 3. Le faux `HomeAssistant` de `conftest.py` enregistrait les coroutines sans
+>    les planifier, et les tests qui n'appelaient pas `async_drain` laissaient
+>    des coroutines non attendues (avertissements `RuntimeWarning`). Une purge
+>    en fin de fixture les ferme, sans masquer la moindre erreur : toute
+>    coroutine qu'un test draine reste exercée pour de vrai.
+>
+> Les invariants que la suite tient désormais : l'écho exact et l'ambiguïté
+> d'un pas ne produisent jamais de demande ; un rapport identique ne repousse
+> pas l'échéance ; une révision d'intention déplacée transforme le candidat en
+> `dropped` ; le budget ne compte que les commandes réellement émises par ce
+> plugin ; une commande utilisateur réarme et jette le candidat, un cycle du
+> switch non ; et une exception dans le handler ne remonte jamais au thermostat.
+
+- [x] 4.1 Implement `factory.py` and the manager lifecycle: `name`, `supports` (thermostat over a climate only), `create`, `post_init`, and registration that is skipped when a manager of the same name already exists; verify with a test asserting registration happens once across a reload and that unsupported thermostats get no manager.
+- [x] 4.2 Implement observation intake: act only on a real delivered transition between two usable states, ignore the initializing state, restored states, unavailable states and disappearance, and discard the pending candidate when the equipment disappears or becomes unavailable; verify with unit tests for each of those five cases.
+- [x] 4.3 Implement the echo and ambiguity filters: an equal setpoint is an echo, a setpoint within `ambiguity_step_ratio` steps of the last sent one is ambiguous, the step comes from the equipment with the thermostat step as fallback, a ratio of zero keeps only the exact echo, and a first report without a reference is admissible; verify with unit tests including a zero-ratio case and a fallback-step case.
+- [x] 4.4 Implement candidate validation: finite number only, refused outside the thermostat bounds, and a refusal leaves the pending state untouched; verify with unit tests for a non-finite value and an out-of-bounds value.
+- [x] 4.5 Implement the post-off window from `last_off_sent_at` and `off_settle_delay_sec`, ordering-independent (a setpoint reported before the off report is also ignored), inactive at zero, and not triggered by the thermostat merely being off; verify with unit tests for those four behaviours.
+- [x] 4.6 Implement the debounce: apply after `candidate_delay_sec`, do not restart on a repeated identical report, restart on a different value, drop the candidate when the intention revision moved, and submit the demand with `as_manual_gesture=True` and `echo_of_device_state=True`; verify with a fake-clock test asserting the deadline, the no-restart case, the replacement case, and that an adopted value is recorded as present so it is not sent back.
+- [x] 4.7 Implement the timed-preset hold around the debounce: acquire the hold while the candidate is pending, release it when the candidate is decided, dropped or replaced, and proceed without it when the hold is unavailable; verify with a test asserting the hold is released in all three paths and that an expiration falling inside the debounce is not processed before the decision.
+- [x] 4.8 Implement HVAC-mode adoption: only for a mode differing from both effective and requested mode and offered by the thermostat, requiring every other equipment to report the effective mode, refusing a mode forced by a protection, and discarding pending setpoint candidates on adoption; verify with unit tests for the aligned case, the misaligned case, the single-equipment case, the protection-forced case and the mode not offered.
+- [x] 4.9 Implement mixed-report ordering: the mode is evaluated before the setpoint and a refused mode does not prevent the setpoint from being evaluated; verify with a unit test on a single report carrying both changes.
+- [x] 4.10 Implement the after-send budget on the command-sent hook, bounded by `max_induced_commands`, shared per thermostat, not counting unsent commands, not counting ordinary thermostat commands, and reporting the ceiling reason; verify with unit tests for a budget of one, a budget of zero, an unsent command consuming nothing, and a user command not being blocked by an exhausted budget.
+- [x] 4.11 Implement intention rearming on the external-command hook: a user-sourced command discards pending decisions and restores the budget, an internal operation does not, and an on/off cycle of the switch does not restore the budget; verify with unit tests for those three cases.
+- [x] 4.12 Implement failure containment: an exception or a timeout in the observation handler is logged and leaves the thermostat's own behaviour unaffected; verify with a test injecting a raising handler and asserting the thermostat still processes its cycle.
+- [x] 4.13 Add a test asserting the policy takes no decision while the thermostat reports `accepts_external_demands == False`, and that it never reads a recalibration flag to compensate.
 
 ## 5. Decision trace and WebSocket configuration API
 
-- [ ] 5.1 Implement `trace.py`: a bounded `deque` keeping the most recent entries, each with the equipment, observed value, verdict and reason, with a closed verdict vocabulary defined once in `const.py`; verify with a unit test asserting the size never exceeds the maximum and that the most recent entries are kept.
-- [ ] 5.2 Publish the trace as a thermostat attribute under this integration's own key while the switch is on, and publish nothing while it is off; verify with tests for both states and an assertion that the attribute key is not a key of the thermostat integration.
-- [ ] 5.3 Publish the trace without impersonating the removed core diagnostics block; verify by asserting the plugin never writes the core tracking attribute name, and that the integration works with the core block absent.
-- [ ] 5.4 Implement `websocket.py` on top of `config_store`: read the effective configuration with its scope, and write validated changes that refuse an unknown key or an out-of-range value, reporting every faulty key without writing anything; verify with unit tests asserting a refused write leaves the entry unchanged.
+- [x] 5.1 Implement `trace.py`: a bounded `deque` keeping the most recent entries, each with the equipment, observed value, verdict and reason, with a closed verdict vocabulary defined once in `const.py`; verify with a unit test asserting the size never exceeds the maximum and that the most recent entries are kept.
+- [x] 5.2 Publish the trace as a thermostat attribute under this integration's own key while the switch is on, and publish nothing while it is off; verify with tests for both states and an assertion that the attribute key is not a key of the thermostat integration.
+- [x] 5.3 Publish the trace without impersonating the removed core diagnostics block; verify by asserting the plugin never writes the core tracking attribute name, and that the integration works with the core block absent.
+- [x] 5.4 Implement `websocket.py` on top of `config_store`: read the effective configuration with its scope, and write validated changes that refuse an unknown key or an out-of-range value, reporting every faulty key without writing anything; verify with unit tests asserting a refused write leaves the entry unchanged.
+
+> **Terminé le 2026-12-03 — 4/4 tâches vérifiées, 36 tests dédiés.**
+>
+> La suite complète passe : **195 tests**. Les quatre tâches sont couvertes par
+> `tests/test_trace.py` (21, tâches 5.1 → 5.3) et `tests/test_websocket.py` (15,
+> tâche 5.4), dans l'ordre des tâches pour qu'un échec désigne la tâche fautive.
+> Deux fichiers sont apparus : `trace.py` (le propriétaire des données) et
+> `websocket.py` (la surface de la carte).
+>
+> **La trace est bornée par construction, pas par discipline.** `DecisionTrace`
+> tient un `deque(maxlen=…)` : une entrée de trop évince la plus ancienne, il
+> n'existe aucun chemin de code qui puisse dépasser `TRACE_MAX_ENTRIES`. Un
+> `maximum` inférieur à 1 est refusé à la construction, parce qu'une trace de
+> taille nulle serait un piège silencieux — l'attribut existerait et serait
+> toujours vide. Le vocabulaire des verdicts est fermé : `append` refuse un
+> verdict inconnu, ce qui empêche une chaîne libre d'entrer dans les données et
+> donc dans les traductions de la carte. Les six verdicts « ignoré » restent
+> distincts (écho, ambiguïté, hors bornes, fenêtre post-off, budget, mode
+> refusé) plutôt que fusionnés en un seul : c'est précisément ce que
+> l'utilisateur vient lire dans la trace pour comprendre pourquoi rien ne s'est
+> passé.
+>
+> **La publication est conditionnée au switch, sans exception.** La trace vit
+> sous `vtherm_follow_device_changes_trace`, une clé propre au plugin, et n'est
+> publiée que si `self.enabled` est vrai ; sinon `add_custom_attributes` ne pose
+> rien du tout. Le test le vérifie dans les deux états, et un second test analyse
+> l'AST de `manager.py` pour prouver que `underlying_temperature_tracking` — le
+> nom du bloc de diagnostic supprimé du core — n'est jamais écrit : ce sont les
+> identifiants qui comptent, pas la prose, et un commentaire qui mentionne le nom
+> ne doit pas suffire à faire échouer la vérification.
+>
+> **La trace se rafraîchit d'elle-même, une fois par cycle.** Sans impulsion, un
+> verdict n'apparaîtrait qu'au prochain cycle du thermostat, donc potentiellement
+> jamais si rien d'autre ne bouge. `_record` demande
+> `async_request_state_refresh()` après un verdict retenu, mais **coalescé** :
+> un drapeau `_refresh_scheduled` garantit une seule demande par tour de boucle,
+> même quand un rapport produit plusieurs décisions. L'appel est contenu dans un
+> `try/except` : une demande de rafraîchissement qui échoue ne doit jamais
+> remonter dans le hook d'observation du thermostat. Un test vérifie qu'un
+> `async_request_state_refresh` qui lève ne casse rien, et un autre qu'un seul
+> rapport produisant un verdict ne déclenche qu'**une** demande.
+>
+> **La surface WebSocket ne décide rien elle-même.** Les deux commandes
+> (`vtherm_follow_device_changes/config/get` et `/config/save`) délèguent à
+> `config_store` : lecture par `resolve_effective` (qui rend déjà les valeurs, la
+> portée et l'entrée propriétaire), écriture par `apply_values`. La commande
+> d'écriture valide la cohorte entière **avant** d'écrire quoi que ce soit et
+> renvoie **toutes** les clés fautives dans un seul message, pour qu'une saisie
+> à plusieurs erreurs ne se corrige pas une erreur à la fois. Un refus renvoie
+> quand même les valeurs courantes et la portée : la carte se redessine sur ce
+> que le thermostat utilise réellement, jamais sur un brouillon optimiste.
+>
+> Trois points de conception méritent d'être notés :
+> 1. **La défense en profondeur est réelle, et testée à chaque étage.** Le
+>    handler valide avant d'appeler le store ; le store valide à nouveau et lève
+>    `ConfigStoreError`. Une mutation qui désactive la validation du store fait
+>    échouer `test_a_refused_write_leaves_the_entry_untouched` ; un test dédié
+>    dans `test_websocket.py` écrit **directement** par le store une cohorte que
+>    le handler aurait refusée, et vérifie que rien ne passe. Sans cela, la
+>    garde du handler aurait pu masquer un store permissif pendant des mois.
+> 2. **L'enregistrement est idempotent.** `async_register_commands` est protégé
+>    par un drapeau dans `hass.data[DOMAIN]`, parce qu'il est appelé depuis
+>    `async_setup_entry`, donc à chaque rechargement. Sans la garde, un
+>    rechargement dupliquerait les commandes et la seconde réponse écraserait la
+>    première. Le test appelle deux fois et compare l'ensemble des commandes.
+> 3. **Le stub WebSocket de `conftest.py` a dû devenir fidèle.** Il se contentait
+>    d'enregistrer le corps du handler sans jamais l'exécuter ;
+>    `async_response` rendait `None`, ce qui faisait perdre les attributs posés
+>    par `websocket_command` et rendait le module impossible à importer. Il
+>    reproduit maintenant les trois décorateurs réels (`_ws_schema`,
+>    `_ws_command`, passage direct pour `require_admin`) et `async_response`
+>    rend la coroutine, ce qui laisse les tests l'attendre pour de vrai plutôt
+>    que de constater qu'elle a été enregistrée.
+>
+> Un seul test a dû être écrit deux fois : la trace par défaut (`maximum=10`)
+> ne peut pas contenir les douze verdicts du vocabulaire fermé, donc le test qui
+> les énumère construit `DecisionTrace(maximum=len(VERDICTS))`. Ce n'est pas un
+> défaut du code : c'est la preuve que la borne est bien appliquée.
+>
+> Prochain lot : la capacité 6 (contributions au tableau de bord — `ui/`, le
+> widget et la carte de configuration), qui dépend de la surface WebSocket
+> livrée ici.
 
 ## 6. Dashboard contributions: widget and configuration card
 
-- [ ] 6.1 Set up `ui/` with `package.json` (`@vtherm/dashboard-sdk`, `lit`, `vite`, `vitest`, `happy-dom`), `vite.config.ts` building into `../custom_components/vtherm_follow_device_changes/www/`, `tsconfig.json`; verify `npm run typecheck` and `npm run build` succeed and the bundle appears at the expected path.
-- [ ] 6.2 Implement `ui/src/main.ts` with the `thermostat_widget` contribution showing the recent verdicts, visible only when the switch is on, with an explicit empty state instead of a fabricated value; verify with component tests for the visible case, the hidden case and the empty state (absent ≠ zero).
-- [ ] 6.3 Implement the `thermostat_config` contribution in `ui/src/config-card.ts`: draft seeded from the effective values with the scope shown, discard restoring them, save sending only the dirty fields, and a refused save keeping the draft and marking the field; verify with component tests for each of those four behaviours.
-- [ ] 6.4 Implement the three-per-row grid in the card body, in declared field order, collapsing to two then one column on a narrow container; verify with a test asserting three columns on a wide container, fewer on a narrow one, and no horizontal clipping.
-- [ ] 6.5 Right-align the action row and isolate a destructive action at the left edge; verify with a test asserting the **computed** `justify-content` of the action row and that save is the rightmost action — not merely the rendered child order — and confirm the assertion fails when the alignment is removed.
-- [ ] 6.6 Implement the frozen scenario model in `ui/src/scenario.ts` as a pure function of the five values, producing the event list with time, direction and verdict; verify with unit tests asserting determinism (same values → identical output) and one test per field proving the outcome changes.
-- [ ] 6.7 Implement the scenario drawing as inline SVG at the bottom of the card, above the action row: time on the horizontal axis, upward markers for device reports, downward markers for commands, one verdict per report, the budget counter on commands, and no data loaded; verify with tests asserting marker counts and positions for a known value set, and that the drawing renders on a thermostat with no recorded decision.
-- [ ] 6.8 Make the drawing visibly react to every field per the spec: debounce changes the delay, the post-off window extent changes and disappears at zero, the number of commands follows the budget and none is drawn at zero, the ambiguity ratio flips one report between ambiguous and applied, the duplicate setting changes the repeated-report outcome, and a delay beyond the hold limit is flagged; verify with one test per field.
-- [ ] 6.9 Keep neutralized events drawn, visually recessive and annotated as disabled by the current value; verify with a test asserting the event is still present and carries the annotation class.
-- [ ] 6.10 Enforce the rendering conventions: no color literal in the drawing (theme classes only), no inlined user-visible text (translation catalogue only, FR and EN key parity checked), numbers formatted with `Intl`; verify with a test that greps the drawing source for hex/named colors and for string literals rendered as text, and a test asserting a decimal value uses the locale separator.
-- [ ] 6.11 Handle a missing or out-of-bounds value by rendering a bounded fallback marked as an example while keeping the card editable; verify with tests for an out-of-bounds value and a missing value.
+> **Terminé le 2026-12-03 — 11/11 tâches vérifiées, 80 tests dédiés.**
+>
+> La suite complète passe : **195 tests Python** et **80 tests UI** (`vitest`),
+> plus `tsc --noEmit` sans erreur. Le bundle est produit à
+> `custom_components/vtherm_follow_device_changes/www/vtherm-follow-device-changes.js`
+> (75,6 kB, 21,75 kB gzip, 39 modules). Cinq suites couvrent la capacité, dans
+> l'ordre des tâches : `plugin.test.ts` (9, tâches 6.1 et 6.2),
+> `widget.test.ts` (11, tâche 6.2), `config-card.test.ts` (20, tâches 6.3 → 6.5
+> et 6.11), `scenario.test.ts` (23, tâche 6.6) et `diagram.test.ts` (17, tâches
+> 6.7 → 6.10).
+>
+> **La carte possède sa propre barre d'action.** Elle déclare
+> `save_actions: "component"` : les valeurs qu'elle écrit sont les entrées du
+> plugin, pas les options du thermostat, et l'écriture porte une *portée* que le
+> brouillon du tableau de bord ne connaît pas. Un brouillon partagé aurait donc
+> envoyé au core des clés qui ne lui appartiennent pas.
+>
+> **Le schéma est une fonction pure du brouillon.** `scenario.ts` reproduit
+> l'ordre de décision de `manager.py` — écho, ambiguïté, fenêtre après
+> extinction, budget épuisé, application — sans lire d'historique, sans appeler
+> `callWS`, sans rejouer une décision enregistrée. C'est ce qui rend le dessin
+> vrai sur un thermostat qui n'a jamais décidé, et identique à chaque rendu des
+> mêmes valeurs (deux tests l'affirment).
+>
+> **L'absence de l'attribut porte le sens.** La trace n'est publiée que switch
+> allumé : attribut **absent** = politique éteinte, attribut **présent et vide**
+> = allumée, rien décidé encore. Le widget distingue les deux, et n'affiche
+> jamais un `0` que personne n'aurait enregistré.
+>
+> Quatre défauts trouvés en écrivant les tests, corrigés dans le lot :
+> 1. Le premier modèle de scénario faisait produire une commande **de plus** par
+>    le doublon, et évaluait l'ambiguïté après lui. Réordonné sur l'ordre réel du
+>    manager et corrigé par `armingIndices()` : un doublon réarmé **déplace** une
+>    commande, il n'en ajoute pas.
+> 2. Le drapeau « délai au-delà de la limite de maintien » était **inatteignable** :
+>    la valeur était écrêtée à 30 s avant d'être dessinée. `DELAY_DRAWING_MAX_SEC`
+>    (60 s) laisse dessiner la valeur réelle et la signaler — c'est tout l'intérêt
+>    du contrôle.
+> 3. Le test de la fenêtre après extinction ne pouvait pas passer : toutes ses
+>    observations tombaient dans la fenêtre de 15 s. Un rapport à 41 s rend la
+>    fenêtre observable.
+> 4. `styleTextOf` ne lisait que les `<style>` : Lit 3 applique ses styles dans une
+>    feuille adoptée. Le test d'alignement passait donc sur une chaîne vide. Il
+>    lit maintenant `shadowRoot.adoptedStyleSheets` — l'assertion est devenue
+>    réelle.
+>
+> **Une assertion négative doit être prouvée.** Deux tests ne vérifient qu'une
+> absence (« aucune couleur littérale », « aucun texte en dur ») et il est très
+> facile de les écrire de sorte qu'ils ne voient rien. Ils ont donc été éprouvés
+> en injectant la faute : `Hello there` dans le dessin, `stroke="#ff0000"` sur un
+> trait, la règle `justify-content: flex-end` retirée, la grille remplacée par un
+> `auto-fill`. Les quatre tests échouent alors, et repassent une fois la source
+> restaurée. Le balayage des littéraux a d'ailleurs dû être réécrit pour cela :
+> la première version prenait les corps de fonctions fléchées pour du texte.
+>
+> `6.5` est tenu au mot : l'alignement est lu dans la **déclaration**
+> (`justify-content: flex-end` sur `.card-actions`, `margin-right: auto` sur
+> `.danger`) et non dans l'ordre des enfants, puis éprouvé en supprimant la
+> règle. `6.4` de même sur `repeat(3, minmax(0, 1fr))` et sur les deux
+> `@container` qui réduisent à deux puis une colonne.
+>
+> Prochain lot : la capacité 7 (branchement de `__init__.py`, chemin statique du
+> bundle et déclaration au tableau de bord).
+
+- [x] 6.1 Set up `ui/` with `package.json` (`@vtherm/dashboard-sdk`, `lit`, `vite`, `vitest`, `happy-dom`), `vite.config.ts` building into `../custom_components/vtherm_follow_device_changes/www/`, `tsconfig.json`; verify `npm run typecheck` and `npm run build` succeed and the bundle appears at the expected path.
+- [x] 6.2 Implement `ui/src/main.ts` with the `thermostat_widget` contribution showing the recent verdicts, visible only when the switch is on, with an explicit empty state instead of a fabricated value; verify with component tests for the visible case, the hidden case and the empty state (absent ≠ zero).
+- [x] 6.3 Implement the `thermostat_config` contribution in `ui/src/config-card.ts`: draft seeded from the effective values with the scope shown, discard restoring them, save sending only the dirty fields, and a refused save keeping the draft and marking the field; verify with component tests for each of those four behaviours.
+- [x] 6.4 Implement the three-per-row grid in the card body, in declared field order, collapsing to two then one column on a narrow container; verify with a test asserting three columns on a wide container, fewer on a narrow one, and no horizontal clipping.
+- [x] 6.5 Right-align the action row and isolate a destructive action at the left edge; verify with a test asserting the **computed** `justify-content` of the action row and that save is the rightmost action — not merely the rendered child order — and confirm the assertion fails when the alignment is removed.
+- [x] 6.6 Implement the frozen scenario model in `ui/src/scenario.ts` as a pure function of the five values, producing the event list with time, direction and verdict; verify with unit tests asserting determinism (same values → identical output) and one test per field proving the outcome changes.
+- [x] 6.7 Implement the scenario drawing as inline SVG at the bottom of the card, above the action row: time on the horizontal axis, upward markers for device reports, downward markers for commands, one verdict per report, the budget counter on commands, and no data loaded; verify with tests asserting marker counts and positions for a known value set, and that the drawing renders on a thermostat with no recorded decision.
+- [x] 6.8 Make the drawing visibly react to every field per the spec: debounce changes the delay, the post-off window extent changes and disappears at zero, the number of commands follows the budget and none is drawn at zero, the ambiguity ratio flips one report between ambiguous and applied, the duplicate setting changes the repeated-report outcome, and a delay beyond the hold limit is flagged; verify with one test per field.
+- [x] 6.9 Keep neutralized events drawn, visually recessive and annotated as disabled by the current value; verify with a test asserting the event is still present and carries the annotation class.
+- [x] 6.10 Enforce the rendering conventions: no color literal in the drawing (theme classes only), no inlined user-visible text (translation catalogue only, FR and EN key parity checked), numbers formatted with `Intl`; verify with a test that greps the drawing source for hex/named colors and for string literals rendered as text, and a test asserting a decimal value uses the locale separator.
+- [x] 6.11 Handle a missing or out-of-bounds value by rendering a bounded fallback marked as an example while keeping the card editable; verify with tests for an out-of-bounds value and a missing value.
 
 ## 7. Wiring, static assets and documentation
 
-- [ ] 7.1 Wire `__init__.py`: create the global entry when missing, set up the switch platform, register the manager factory, register the static path for the bundle, declare the UI contributions when the dashboard is present, and remove all declarations on unload without duplicating them on reload; verify with setup/unload/reload tests asserting the contribution is declared exactly once and removed on unload.
-- [ ] 7.2 Guard the dashboard declaration so its absence logs no error and leaves the switch and the policy fully working; verify with a setup test where the dashboard integration is not loaded.
-- [ ] 7.3 Add translations FR and EN for every field, verdict, scope label, empty state, annotation and error message; verify key parity between the two files and that no user-visible string is missing from either catalogue.
-- [ ] 7.4 Write the README: what the plugin does, the five settings with their defaults and bounds, the switch and its identity adoption, the transition instruction to turn the core switch off before turning the plugin's on, and the two accepted limitations (budget overshoot, recalibration blind window); verify every documented setting matches `CONFIG_FIELDS` and every documented command runs as written.
-- [ ] 7.5 Build and commit the bundle, then verify a fresh clone contains it and that no build step is required to install; confirm the build is reproducible by rebuilding and comparing output.
+> **Terminé le 2026-12-03 — 5/5 tâches vérifiées, 45 tests dédiés.**
+>
+> La suite complète passe : **244 tests Python**, **82 tests UI** (`vitest`) et
+> `tsc --noEmit` sans erreur. Trois fichiers sont apparus, un par tâche de
+> vérification : `tests/test_wiring.py` (17, tâches 7.1 et 7.2),
+> `tests/test_readme.py` (18, tâche 7.4) et `tests/test_bundle.py` (10, tâche
+> 7.5). Le README est passé d'un titre à une documentation complète.
+>
+> **Trois défauts trouvés en écrivant les tests, tous dans le harnais ou le
+> câblage, aucun dans la politique :**
+>
+> 1. `registry.DATA_UNLOADING` n'était pas ré-exporté depuis `const`, donc
+>    `async_unload_entry` levait `AttributeError` dès le premier démontage. Aucun
+>    test n'appelait l'unload ; le premier qui le fait trouve la faute
+>    immédiatement.
+> 2. Le stub `async_forward_entry_setups` lisait `sys.modules` au lieu
+>    d'**importer** le module de plateforme. Le vrai core l'importe, donc une
+>    plateforme que l'intégration n'importe pas elle-même n'était jamais mise en
+>    place : aucune entité n'était créée, et un test qui n'aurait vérifié que
+>    « un forward a eu lieu » serait passé sur un câblage inerte.
+> 3. `conftest.py` avait été corrompu par une édition précédente : la classe
+>    `HomeAssistantError` avait perdu sa docstring, sa signature et
+>    l'affectation de `translation_domain`, ce qui cassait le fichier en
+>    `SyntaxError: unterminated string literal`. Restaurée à l'identique.
+>
+> **Le câblage est vérifié par son ordre, pas par son effet global.** Un test qui
+> constate « tout a eu lieu » passe sur un montage qui crée le switch avant son
+> hôte. Chaque étape est donc assertée séparément : l'entrée globale existe avant
+> le forward, la plateforme est forwardée avant que les switches soient créés (le
+> callback n'existe qu'après), la fabrique est dans le registre partagé avant
+> qu'un thermostat puisse être construit, et la déclaration UI vient en dernier.
+>
+> **La déclaration UI est comptée, pas seulement constatée.**
+> `VThermAPI.register_ui_plugin` ignore déjà une déclaration identique, donc
+> asserter la taille du registre passait même en appelant deux fois : le doublon
+> était absorbé en aval et le test ne disait rien de ce plugin. Il compte
+> maintenant les **appels**, et c'est ce qui rend la garde d'idempotence réelle —
+> mutation vérifiée, retirer la garde fait échouer le test avec « attempted 3
+> times ».
+>
+> **Les tests de documentation comparent, ils ne recopient pas.** La table des
+> réglages du README est **parsée** puis comparée clé par clé à `CONFIG_FIELDS`
+> et `DEFAULT_OPTIONS` : ajouter un champ sans le documenter échoue, documenter
+> une borne que le validateur n'applique plus échoue aussi. Éprouvé par injection
+> (`1 – 60` au lieu de `1 – 30`), et les limitations sont testées sur
+> l'explication, pas sur le mot : « overshoot » sans « in flight » échoue.
+>
+> **Le bundle est vérifié comme un artefact, pas comme un fichier présent.** Il
+> est suivi par git (un fichier non suivi manquerait à tout clone), sans import
+> relatif (seul ce fichier est servi), sans `sourceMappingURL`, sans chemin de
+> développeur, il enregistre bien un élément personnalisé et il exporte — donc il
+> est un module ES. Un test le fige par empreinte SHA-256 ; les trois mutations
+> (import relatif ajouté, source map ajoutée, commentaire ajouté à la main) sont
+> toutes détectées. La reproductibilité a été vérifiée en vrai : deux
+> `npm run build` successifs donnent le même digest
+> `4174e8e3…c23df480`, donc l'empreinte est une propriété des sources et non de
+> la machine.
+>
+> Deux assertions écrites puis **supprimées** parce qu'elles ne testaient rien :
+> `assert UI_BUNDLE_NAME in STATIC_URL or True` et un `or "entry" in config` qui
+> rendait la seconde moitié inutile. Les deux sont devenues des vérifications
+> réelles du chemin servi et de la configuration Vite (`formats: ["es"]`, entrée
+> `src/main.ts`, `outDir` vers `www/`).
+>
+> Un défaut d'ergonomie corrigé dans `conftest.py` au passage : `async_add` rend
+> désormais un objet attendable qui délègue ses attributs à l'entrée enveloppée.
+> Les fixtures existantes utilisent la valeur de retour *comme* l'entrée
+> (`entry.data`) et d'autres l'attendent pour la charger ; les deux usages sont
+> légitimes, et le wrapper ne tranche pas entre eux.
+
+- [x] 7.1 Wire `__init__.py`: create the global entry when missing, set up the switch platform, register the manager factory, register the static path for the bundle, declare the UI contributions when the dashboard is present, and remove all declarations on unload without duplicating them on reload; verify with setup/unload/reload tests asserting the contribution is declared exactly once and removed on unload.
+- [x] 7.2 Guard the dashboard declaration so its absence logs no error and leaves the switch and the policy fully working; verify with a setup test where the dashboard integration is not loaded.
+- [x] 7.3 Add translations FR and EN for every field, verdict, scope label, empty state, annotation and error message; verify key parity between the two files and that no user-visible string is missing from either catalogue.
+
+> **Deux catalogues, deux consommateurs — aucun doublon.**
+>
+> Les libellés sont répartis par *qui les affiche*, pas par commodité :
+>
+> | Catalogue | Consommateur | Contenu |
+> |---|---|---|
+> | `translations/{en,fr}.json` | Home Assistant | titre, étapes du config flow (`user`, `thermostat`, `reconfigure`, `init`), libellés et descriptions des 5 champs, erreurs de validation, raisons d'abandon, nom du switch, exception |
+> | `ui/src/translations.ts` | le plugin dans `vtherm_dashboard` | contribution, widget, carte, portées, 12 verdicts, scénario, erreurs de la surface WebSocket |
+>
+> Un même texte peut apparaître dans les deux : ce sont **deux rendus distincts du
+> même concept**, l'un par un formulaire Home Assistant, l'autre par une carte Lit
+> dans le tableau de bord. Fusionner les fichiers obligerait l'un des deux à
+> embarquer le catalogue de l'autre — le bundle UI est autonome et n'a aucune
+> raison de transporter les libellés du config flow.
+>
+> Le catalogue d'intégration est passé de 16 à **44 clés** : il lui manquait les
+> étapes `reconfigure` et `init`, les cinq libellés de champ avec leurs
+> descriptions, quatre erreurs de validation et deux raisons d'abandon
+> (`unknown_entry`, `global_not_configured`) — autant de clés que Home Assistant
+> aurait rendues en code brut dans une boîte de dialogue.
+>
+> Quatre tests Python les tiennent désormais, en **dérivant** les clés du code
+> plutôt qu'en les recopiant : `CONFIG_FIELDS` pour les champs,
+> `const.ERR_*` pour les erreurs de validation, et le source de `config_flow.py`
+> pour les `async_abort` et les `async_show_form`. Côté UI, un test dérive de
+> `VERDICTS`, `SCOPES` et `CONFIG_KEYS`. Éprouvés par injection : retirer
+> `out_of_range` de `en.json` fait échouer exactement le test correspondant, et
+> retirer la description d'un champ fait échouer le sien.
+>
+> `no_global_entry` est volontairement absent du catalogue UI : c'est une erreur
+> du config flow, présentée à l'utilisateur comme la raison d'abandon
+> `global_not_configured`, et elle ne peut jamais atteindre la carte.
+- [x] 7.4 Write the README: what the plugin does, the five settings with their defaults and bounds, the switch and its identity adoption, the transition instruction to turn the core switch off before turning the plugin's on, and the two accepted limitations (budget overshoot, recalibration blind window); verify every documented setting matches `CONFIG_FIELDS` and every documented command runs as written.
+- [x] 7.5 Build and commit the bundle, then verify a fresh clone contains it and that no build step is required to install; confirm the build is reproducible by rebuilding and comparing output.
 
 ## 8. Integration verification
 
-- [ ] 8.1 Run the full Python suite and the full UI suite together and report the results, including anything that could not be run, separately from the checks that passed.
+- [x] 8.1 Run the full Python suite and the full UI suite together and report the results, including anything that could not be run, separately from the checks that passed.
 - [ ] 8.2 Load the integration on a test instance with the dashboard present, confirm the switch adopts its historical identifier, keeps its restored state, drives the policy, and that the card renders with the three-per-row grid, right-aligned actions and the drawing reacting to an unsaved edit — report this manual validation separately from the automated tests.
-- [ ] 8.3 Verify the plugin behaves correctly with the core Follow feature's data absent: no error on setup, no read of the core switch, and no dependency on the removed dashboard tracking block.
+- [x] 8.3 Verify the plugin behaves correctly with the core Follow feature's data absent: no error on setup, no read of the core switch, and no dependency on the removed dashboard tracking block.
 
 ## Workflow follow-up
 
 - Archive the change after review approval.
 - Verify the archived specs and that the change directory is removed from `openspec/changes/`.
+
+## Suivi de progression
+
+- **2026-12-03** — Capacités 1 et 2 terminées et vérifiées (8/50 tâches, 70 tests
+  verts). Capacité 3 : code écrit, aucun test dédié, retry d'adoption (3.2)
+  non implémenté, 3.6 bloquée par la capacité 4. Prochain lot : tests 3.1/3.3/3.4/3.5,
+  puis branchement du retry, puis 3.6 avec le manager.
+- **2026-12-03** — Capacités 3 et 4 terminées et vérifiées (27/50 tâches, 158
+  tests verts). Capacité 4 : `factory.py` et `manager.py` écrits, 56 tests
+  dédiés dans `tests/test_policy.py`. Trois défauts corrigés : critère
+  d'éligibilité trop large, test de recalibration trompé par la documentation,
+  coroutines non purgées par le stub `hass`. Prochain lot : capacité 5 (trace et
+  WebSocket), puis la carte de configuration.
+- **2026-12-03** — Capacité 5 terminée et vérifiée (4/50 tâches, 36 tests verts).
+  Prochain lot : capacité 6 (contributions au tableau de bord — `ui/`, le widget
+  et la carte de configuration), qui dépend de la surface WebSocket livrée ici.
+- **2026-12-03** — Capacité 5 terminée et vérifiée (31/50 tâches, 195 tests
+  verts). `trace.py` (deque borné, vocabulaire fermé) et `websocket.py` (deux
+  commandes déléguant à `config_store`) écrits, 36 tests dédiés. Trois points
+  notables : la publication de la trace est conditionnée au switch et vérifiée
+  par analyse AST pour ne jamais écrire l'attribut du bloc core supprimé ;
+  l'enregistrement WebSocket est idempotent pour survivre aux rechargements ;
+  le stub WebSocket de `conftest.py` a été rendu fidèle aux décorateurs réels,
+  faute de quoi les handlers n'étaient jamais exécutés. La robustesse a été
+  contrôlée par mutation : retirer la garde du switch fait échouer 1 test,
+  désactiver la validation du store en fait échouer 1. Prochain lot : capacité
+  6 (contributions au tableau de bord), qui consomme la surface WebSocket.
+- **2026-12-03** — Capacité 6 terminée et vérifiée (42/50 tâches, 195 tests Python + 80 tests UI verts, `tsc --noEmit` propre, bundle 75,6 kB /
+  21,75 kB gzip). `ui/` livré : `keys.ts` (vocabulaire partagé avec `const.py`),
+  `translations.ts` (EN/FR à parité), `scenario.ts` (modèle pur, ordre de
+  décision du manager), `scenario-diagram.ts` (SVG inline, aucune couleur ni
+  texte littéral), `config-api.ts`, `config-card.ts` (brouillon + barre d'action
+  propre) et `widget.ts` (trace vide ≠ trace absente). Cinq suites dédiées. Quatre
+  défauts trouvés en écrivant les tests : doublon réarmé qui ajoutait une
+  commande, drapeau de limite de maintien inatteignable, fenêtre après extinction
+  inobservable, et `styleTextOf` qui lisait une chaîne vide (Lit applique ses
+  styles dans une feuille adoptée). Les assertions négatives ont été éprouvées
+  par injection de la faute. Prochain lot : capacité 7 (branchement de
+  `__init__.py`, chemin statique du bundle et déclaration au tableau de bord).
+- **2026-12-03** — Capacité 7 terminée et vérifiée (50/50 tâches, 244 tests
+  Python + 82 tests UI verts, `tsc --noEmit` propre). `__init__.py` : câblage
+  complet, entrée globale créée au besoin, plateforme switch configurée, fabrique
+  de manager enregistrée, chemin statique du bundle et déclarations UI protégées
+  par la présence du tableau de bord. Trois défauts corrigés : `DATA_UNLOADING`
+  non ré-exporté (l'unload levait `AttributeError`), stub
+  `async_forward_entry_setups` lisant `sys.modules` au lieu d'importer (aucune
+  entité n'était créée), et `conftest.py` corrompu (`HomeAssistantError` tronquée,
+  `SyntaxError`). 45 tests dédiés en trois fichiers : `test_wiring.py` (17, le
+  câblage vérifié **par son ordre** et la déclaration UI comptée en appels parce
+  que `vtherm_api` absorbe les doublons), `test_readme.py` (18, la table des
+  réglages **parsée** et comparée à `CONFIG_FIELDS`) et `test_bundle.py` (10, le
+  bundle vérifié comme un artefact plus une empreinte SHA-256). Reproductibilité
+  du bundle confirmée en vrai : deux `npm run build` donnent le même digest.
+  Prochain lot : capacité 8 (vérification d'ensemble — suites Python et UI
+  ensemble, puis validation manuelle sur une instance de test).
+- **2026-12-03** — Tâches 8.1 et 8.3 terminées (49/50 tâches ; les 50/50
+  annoncés au lot précédent étaient prématurés, la vérification d'ensemble
+  n'ayant pas encore eu lieu). **8.1 — contrôles passés** : 248 tests Python
+  (244 + 4 nouveaux), 82 tests UI sur 5 fichiers, `tsc --noEmit` sans erreur,
+  `black --check .` sur 24 fichiers, `prettier --check` propre. **8.1 — non
+  exécuté** : aucune CI dans le dépôt (pas de `.github/workflows/`), aucun
+  profil ruff ni mypy déclaré, et la validation manuelle sur instance de test
+  reste la tâche 8.2 (non demandée ici). **8.3** : quatre tests ajoutés, tous
+  éprouvés par injection de la faute (une assertion négative non prouvée n'est
+  pas une vérification). `test_wiring.py` : le switch est créé avec la donnée
+  du cœur totalement absente (aucune entité ni état en `_follow_underlying_temp_change`,
+  espion sur `hass.states.get` vide, aucune trace `ERROR`/`CRITICAL`) — prouvé
+  en injectant une lecture au démarrage, un `ERROR` et un refus de setup, chacun
+  faisant échouer le test. `test_trace.py` : aucun module hors `const.py` ne
+  code en dur le vocabulaire du cœur (AST, correspondance sur la chaîne entière
+  car `manager.py` contient le mot `tracking` en prose), aucune lecture d'état
+  par identifiant littéral, et le tableau de bord ne nomme jamais la
+  fonctionnalité du cœur — prouvés respectivement par trois injections qui ont
+  chacune fait échouer le test correspondant. Prochain lot : 8.2 (validation
+  manuelle sur instance de test), puis archivage après revue.

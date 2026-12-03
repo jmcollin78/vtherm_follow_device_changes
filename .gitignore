@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Dashboard UI plugin (`ui/`)
+ui/node_modules/
+ui/dist/
+ui/coverage/
+ui/.vite/

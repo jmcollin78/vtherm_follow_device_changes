@@ -1,2 +1,233 @@
 # vtherm_follow_device_changes
-A Versatile Thermostat plugin to allow direct device changes
+
+A [Versatile Thermostat](https://github.com/jmcollin78/versatile_thermostat) plugin
+that follows the setpoint changes made **on the physical device** and applies them
+to the thermostat, with a bounded debounce, an echo filter, a post-off window and a
+budget against command loops.
+
+The plugin is a *feature manager* of Versatile Thermostat: it does not replace the
+thermostat, it plugs into it through `vtherm_api`. It replaces a built-in feature of
+the core whose behaviour is now configurable per thermostat.
+
+- [What it does](#what-it-does)
+- [Installation](#installation)
+- [Turning the core feature off](#turning-the-core-feature-off)
+- [The switch](#the-switch)
+- [Settings](#settings)
+- [Dashboard card and widget](#dashboard-card-and-widget)
+- [Accepted limitations](#accepted-limitations)
+- [Development](#development)
+
+## What it does
+
+When someone turns the knob, presses a button on the TRV, or otherwise changes the
+target temperature **on the equipment itself**, the thermostat sitting above that
+equipment has no idea it happened. Enabled, this plugin notices the change and
+forwards it to the thermostat as an ordinary user gesture, so the thermostat's
+regulation and its regime follow the physical reality instead of fighting it.
+
+A change is not forwarded blindly. Before a command is emitted, the plugin checks:
+
+| Check                   | Why                                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------- |
+| **Echo**                | A report equal to the value the plugin itself just sent is its own reflection, not a user gesture.             |
+| **Ambiguity**           | A report within a few steps of the last sent value cannot be told apart from a rounding artefact.              |
+| **Bounds**              | A value outside the thermostat's own minimum and maximum is refused rather than clamped.                       |
+| **Post-off window**     | The equipment reports its own "off" setpoint right after being switched off; that is not a gesture.            |
+| **HVAC mode alignment** | A mode reported by one equipment while another still reports the previous one is a transition, not a decision. |
+| **Budget**              | A device that keeps reporting new values cannot induce an unbounded number of commands.                        |
+| **Gate**                | With the switch off, nothing happens at all.                                                                   |
+
+Every verdict — forwarded, ignored as an echo, refused as ambiguous, held back by
+the budget — is recorded in a bounded trace and published as a thermostat
+attribute, which is what the widget displays.
+
+## Installation
+
+### HACS
+
+1. In HACS, open **Integrations** → the three-dot menu → **Custom repositories**.
+2. Add `https://github.com/jmcollin78/vtherm_follow_device_changes` with category
+   **Integration**.
+3. Install it, then restart Home Assistant.
+
+The built dashboard bundle is committed under
+`custom_components/vtherm_follow_device_changes/www/`, so HACS installs a working
+integration with **no build step**.
+
+### Manual
+
+Copy `custom_components/vtherm_follow_device_changes/` into your Home Assistant
+`config/custom_components/` folder and restart.
+
+### Requirements
+
+- Home Assistant 2024.1 or later.
+- Versatile Thermostat, installed and configured.
+- `vtherm_api>=0.14.1` (declared in the manifest, installed by Home Assistant).
+
+`vtherm_dashboard` is **optional**. Without it the plugin, the switch and the
+policy work exactly the same; only the configuration card and the widget are
+absent, and no error is logged for that absence.
+
+## Turning the core feature off
+
+This is the one step that matters, and it is the one step that is easy to forget.
+
+The core Versatile Thermostat has its own "follow the underlying device changes"
+switch. This plugin **takes over its entity identifier** on first setup, so the
+entity you already have keeps its identity — but the core feature must be
+disabled, or both implementations will react to the same report and the second
+one will see the first one's command as an echo.
+
+1. Open the thermostat in Home Assistant.
+2. Find the core switch whose entity id ends with
+   `_follow_underlying_temp_change` (its friendly name is built from the
+   thermostat name, so it reads "*your thermostat* follow underlying temperature
+   change").
+3. **Turn it off.**
+4. Turn this plugin's switch on, from the same device page.
+
+Do this before enabling the plugin's switch. Doing it the other way round is not
+destructive — the plugin refuses rather than doubles — but the thermostat may
+emit one redundant command while both are on.
+
+## The switch
+
+The plugin creates **one switch per eligible thermostat**, at install time, without
+requiring any configuration:
+
+- It is attached to the **thermostat's device**, not to the integration's, and its
+  entity category is *config*, so it sits with the other settings of that
+  thermostat.
+- It adopts the **historical identifier** of the core switch. The entity you
+  already had keeps its entity id, its name and its place in your dashboards and
+  automations. The old entity moves to the plugin's ownership; nothing else about
+  it changes.
+- If the identifier is still held by the core when the plugin is set up, the
+  plugin **waits and retries** instead of creating a suffixed duplicate. A
+  suffixed duplicate would be a second entity reacting to the same device, which
+  is precisely what causes command loops.
+- If the identifier belongs to an **unrelated** entity, setup fails for that
+  thermostat with a message naming the conflicting entity, and the other
+  thermostats are unaffected.
+
+Only thermostats **over a climate** are eligible: a thermostat over a switch or a
+valve has no device setpoint to follow. A thermostat created after installation
+gets its switch on the next registry change, without reinstalling anything; a
+thermostat deleted or reconfigured to an incompatible type loses its switch while
+the others keep theirs.
+
+Turning the switch **off** stops the policy and discards whatever it was about to
+decide. It never touches the stored configuration: turning it back on resumes with
+exactly the values that were in force.
+
+## Settings
+
+Five settings, per thermostat (a *dedicated* entry) or installation-wide (the
+*global* entry). A dedicated entry **replaces** the global one entirely rather
+than overriding individual keys, so a configured thermostat is never a silent mix
+of two scopes.
+
+| Setting                                   | Key                              | Default | Bounds  | Unit     | What it does                                                                                                                                                             |
+| ----------------------------------------- | -------------------------------- | ------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Debounce before adopting a setpoint       | `candidate_delay_sec`            | 5       | 1 – 30  | s        | How long the equipment must report the same setpoint before the plugin forwards it. A repeated identical report does not restart it by default.                          |
+| Post-off window                           | `off_settle_delay_sec`           | 15      | 0 – 120 | s        | Setpoint reports arriving within this window after an off command are ignored. **0 disables the window.**                                                                |
+| Commands allowed per intention            | `max_induced_commands`           | 3       | 0 – 20  | commands | The number of extra setpoint changes the plugin may emit for one user gesture. **0 suspends induced commands entirely.** Ordinary thermostat commands are never counted. |
+| Ambiguity threshold                       | `ambiguity_step_ratio`           | 1       | 0 – 5   | steps    | A report within this many steps of the last sent setpoint is treated as ambiguous and ignored. **0 keeps only the exact echo.**                                          |
+| Restart the debounce on a repeated report | `restart_candidate_on_duplicate` | off     | —       | —        | When on, a report repeating the pending one waits the debounce again *from now*. Off keeps the first deadline.                                                           |
+
+The debounce ceiling is **30 s**, the core's preset-expiration hold limit: a
+configured debounce can never outlive the guarantee the thermostat gives about its
+own timed preset. Every default satisfies its own bounds.
+
+The values are declared once, in `CONFIG_FIELDS`, and that single declaration
+drives the config flow, the options form and the dashboard write path. A value
+accepted by one is accepted by the others, and a value changed in the declaration
+changes the form.
+
+## Dashboard card and widget
+
+Both require `vtherm_dashboard`. With the dashboard present, the plugin:
+
+- serves its bundle under `/vtherm_follow_device_changes_static/`, versioned by the
+  manifest version so an update is picked up instead of a cached file;
+- declares itself to the dashboard once, and withdraws the declaration on unload
+  so a reload declares it again instead of duplicating it.
+
+The **configuration card** shows the five settings of the selected thermostat with
+the scope in force, seeded from the effective values. Discard restores them; save
+sends only the fields you changed. A refused save keeps your draft and marks the
+faulty field with the reason, and reports **every** faulty key at once. Below the
+form, a drawing replays what the current values would do to a set of sample
+reports — drawn from the values only, never from a recorded history, so it is the
+same drawing on a thermostat that has never decided anything.
+
+The **widget** shows the recent verdicts of the thermostat. It is visible only
+while the switch is on, and displays an explicit empty state when nothing has been
+decided yet: an absent attribute means *the policy is off*, an empty one means *it
+is on and has decided nothing*, and the widget never shows a zero it did not
+observe.
+
+## Accepted limitations
+
+Two behaviours are deliberate, and knowing them saves a confusing diagnosis.
+
+### The budget can overshoot by the commands already in flight
+
+The budget counts the commands that are actually **sent**, through the core's
+command-sent hook — not the commands the plugin is about to submit. A command
+that is submitted but never sent consumes nothing, which is what makes the budget
+reflect reality rather than intent.
+
+The consequence: when several reports are already past the debounce and queued in
+front of the send, the batch can cross the ceiling by as many commands as were
+already in flight. The overshoot is bounded by that in-flight set, never by the
+rate of reports, and the ceiling still stops *new* commands the moment it is
+reached.
+
+### Setpoint changes during a valve recalibration are not observed
+
+While the thermostat runs a valve recalibration, it withholds or rewrites the
+underlying observations. The plugin therefore takes **no decision** for a change
+reported during that operation, and deliberately does not try to compensate for
+what it did not see: guessing would mean inferring a user gesture from an artefact
+of the recalibration.
+
+If you turn a radiator during a recalibration, that turn is not followed. It has
+to be repeated once the recalibration is over.
+
+## Development
+
+### Python
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -e .
+.venv/bin/pip install -e ../vtherm_api
+.venv/bin/pytest tests
+```
+
+The suite runs standalone: `tests/conftest.py` provides the minimal Home Assistant
+surface the plugin imports, and loads the **real** `vtherm_api` package whenever it
+can. Every stub is skipped when a real Home Assistant is importable, so the same
+suite runs under `pytest-homeassistant-custom-component` unchanged.
+
+### Dashboard bundle
+
+```bash
+cd ui
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+`npm run build` writes
+`custom_components/vtherm_follow_device_changes/www/vtherm-follow-device-changes.js`.
+The output is **committed**: CI does not install Node, and a HACS installation
+needs no build step.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).

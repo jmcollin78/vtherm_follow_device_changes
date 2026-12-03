@@ -1,0 +1,1192 @@
+"""Capability 4 — the policy engine.
+
+The policy is tested against a **fake thermostat** rather than a core instance:
+what it consumes is the published runtime contract (facts read on demand, one
+demand submitted per decision), and a fake states those facts explicitly. That
+keeps the tests honest about what the plugin actually relies on, and lets each
+rule of the spec be driven in isolation.
+
+Two conventions are used throughout:
+
+* the clock is injected — ``FakeThermostat.now`` is a field — so the post-off
+  window is tested without sleeping;
+* the debounce is never awaited — ``async_call_later`` is the stub of the suite,
+  which records the delay and runs the callback when the test decides.
+"""
+
+from __future__ import annotations
+
+import inspect
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from vtherm_api import (
+    ExternalCommandInfo,
+    ExternalCommandKind,
+    ExternalCommandSource,
+    ExternalDemand,
+    ExternalDemandResult,
+    ExternalDemandStatus,
+    UnderlyingCommandKind,
+    UnderlyingCommandOutcome,
+    UnderlyingCommandReport,
+    UnderlyingObservation,
+    UnderlyingObservationKind,
+)
+
+from custom_components.vtherm_follow_device_changes import factory, registry
+from custom_components.vtherm_follow_device_changes.const import (
+    CONF_AMBIGUITY_STEP_RATIO,
+    CONF_CANDIDATE_DELAY_SEC,
+    CONF_MAX_INDUCED_COMMANDS,
+    CONF_OFF_SETTLE_DELAY_SEC,
+    CONF_RESTART_CANDIDATE_ON_DUPLICATE,
+    DEMAND_ORIGIN,
+    DOMAIN,
+    VERDICT_AMBIGUOUS,
+    VERDICT_APPLIED,
+    VERDICT_BUDGET_EXHAUSTED,
+    VERDICT_DISABLED,
+    VERDICT_DROPPED,
+    VERDICT_ECHO,
+    VERDICT_IGNORED,
+    VERDICT_NOT_ACCEPTING,
+    VERDICT_NOT_ALIGNED,
+    VERDICT_OUT_OF_BOUNDS,
+    VERDICT_SETTLING,
+)
+from custom_components.vtherm_follow_device_changes.manager import FollowManager
+
+MANAGER_SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "custom_components"
+    / "vtherm_follow_device_changes"
+    / "manager.py"
+)
+
+
+# ---------------------------------------------------------------------------
+# The thermostat the policy sees
+# ---------------------------------------------------------------------------
+
+
+class FakeThermostat:
+    """The published runtime surface the policy reads, with explicit facts.
+
+    Every attribute is a plain field so a test states the situation it wants
+    instead of arranging a core instance to produce it.
+    """
+
+    def __init__(self, unique_id: str = "vtherm-uid-1") -> None:
+        self.unique_id = unique_id
+        self.name = "Thermostat"
+        self.entity_id = "climate.thermostat"
+        self.entry_infos: dict[str, Any] = {
+            "thermostat_type": "thermostat_over_climate"
+        }
+        self.vtherm_hvac_mode: str | None = "heat"
+        self.requested_hvac_mode: str | None = "heat"
+        self.vtherm_hvac_modes: list[str] = ["heat", "cool", "off", "auto"]
+        self.intention_revision = 1
+        self.target_temperature_step = 0.5
+        self.accepts_external_demands = True
+        self.underlying_diagnostics: tuple[Any, ...] = ()
+        self.now = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
+
+        #: Every demand the policy submitted, in order.
+        self.demands: list[ExternalDemand] = []
+        #: Answers handed back, consumed in order; the last one repeats.
+        self.answers: list[ExternalDemandResult] = []
+        self.raise_on_demand: BaseException | None = None
+        #: Holds taken and released, as ``(origin, seconds)`` and tokens.
+        self.holds: list[tuple[str, float]] = []
+        self.released: list[str] = []
+        self.hold_raises = False
+        self._hold_counter = 0
+        #: How many times the policy asked the thermostat to republish its state.
+        self.state_refresh_requests = 0
+
+    # -- facts -------------------------------------------------------------
+
+    def __str__(self) -> str:  # pragma: no cover - logging convenience only
+        return f"FakeThermostat({self.unique_id})"
+
+    # -- demand ------------------------------------------------------------
+
+    async def async_request_external_demand(
+        self, demand: ExternalDemand
+    ) -> ExternalDemandResult:
+        """Record the demand and answer with the next scripted result."""
+        self.demands.append(demand)
+        if self.raise_on_demand is not None:
+            raise self.raise_on_demand
+        if not self.answers:
+            return ExternalDemandResult(
+                status=ExternalDemandStatus.APPLIED,
+                reason="applied",
+                adopted_hvac_mode=demand.hvac_mode,
+                adopted_target_temperature=demand.target_temperature,
+                intention_revision=self.intention_revision + 1,
+                demand_id="demand-1",
+            )
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+    # -- preset expiration hold -------------------------------------------
+
+    async def async_hold_preset_expiration(
+        self, origin: str, max_hold_sec: float
+    ) -> str:
+        """Record the request and return a distinct token."""
+        if self.hold_raises:
+            raise RuntimeError("hold refused")
+        self.holds.append((origin, max_hold_sec))
+        self._hold_counter += 1
+        return f"token-{self._hold_counter}"
+
+    async def async_release_preset_expiration(self, token: str) -> None:
+        """Record the release; releasing twice is harmless."""
+        self.released.append(token)
+
+    async def async_request_state_refresh(self) -> None:
+        """Record that the policy asked for a republish of the thermostat state."""
+        self.state_refresh_requests += 1
+
+
+class Underlying:
+    """One equipment fact, as ``UnderlyingDiagnosticState`` would state it."""
+
+    def __init__(self, entity_id: str, observed_hvac_mode: str | None = "heat") -> None:
+        self.entity_id = entity_id
+        self.observed_hvac_mode = observed_hvac_mode
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _reset_vtherm_api() -> Any:
+    """Give each test a fresh shared registry.
+
+    ``VThermAPI`` keeps its instance on a class attribute, so the registry would
+    otherwise outlive a test and make a registration assertion depend on the
+    order the tests ran in.
+    """
+    from vtherm_api import VThermAPI
+
+    yield
+    VThermAPI._hass = None  # pylint: disable=protected-access
+
+
+def _observation(
+    *,
+    kind: UnderlyingObservationKind = UnderlyingObservationKind.TARGET_TEMPERATURE,
+    new_value: Any = 20.0,
+    old_value: Any = 19.0,
+    equipment: str = "climate.device",
+    hvac_mode: str | None = "heat",
+    target: float | None = None,
+    step: float | None = 0.5,
+    minimum: float | None = 7.0,
+    maximum: float | None = 35.0,
+    last_sent: float | None = None,
+    last_off: datetime | None = None,
+    initialized: bool = True,
+    revision: int = 1,
+) -> UnderlyingObservation:
+    """Build one observation of the contract, with the defaults of a real report."""
+    return UnderlyingObservation(
+        climate_entity_id=equipment,
+        kind=kind,
+        old_value=old_value,
+        new_value=new_value,
+        observed_hvac_mode=hvac_mode,
+        observed_target_temperature=(
+            target
+            if target is not None
+            else (
+                new_value
+                if kind is UnderlyingObservationKind.TARGET_TEMPERATURE
+                else None
+            )
+        ),
+        target_temperature_step=step,
+        min_temp=minimum,
+        max_temp=maximum,
+        last_sent_temperature=last_sent,
+        last_off_sent_at=last_off,
+        is_initialized=initialized,
+        intention_revision=revision,
+        monotonic=0.0,
+    )
+
+
+def _build_manager(
+    hass: Any, thermostat: FakeThermostat
+) -> tuple[FollowManager, FakeThermostat]:
+    """Create an attached policy for a thermostat, with its switch enabled."""
+    from vtherm_api import VThermAPI
+
+    VThermAPI.get_vtherm_api(hass)
+    manager = FollowManager(thermostat, hass)
+    manager.post_init({})
+    registry.register_manager(hass, thermostat.unique_id, manager)
+    return manager, thermostat
+
+
+@pytest.fixture
+def policy(hass: Any) -> Any:
+    """A policy over a thermostat whose switch is on and whose values are default."""
+
+    def _build(
+        values: dict[str, Any] | None = None,
+        unique_id: str = "vtherm-uid-1",
+    ) -> tuple[FollowManager, FakeThermostat]:
+        from custom_components.vtherm_follow_device_changes import config_store
+        from custom_components.vtherm_follow_device_changes.const import DEFAULT_OPTIONS
+
+        data = config_store.build_entry_data(
+            {**DEFAULT_OPTIONS, **(values or {})}, unique_id
+        )
+        entry = hass.config_entries.async_add(
+            type(
+                "Entry",
+                (),
+                {
+                    "domain": DOMAIN,
+                    "unique_id": f"{config_store.DEDICATED_UNIQUE_ID_PREFIX}{unique_id}",
+                    "data": data,
+                    "options": {},
+                    "title": "Thermostat",
+                    "entry_id": None,
+                },
+            )()
+        )
+        del entry
+
+        thermostat = FakeThermostat(unique_id)
+        manager, _ = _build_manager(hass, thermostat)
+        manager._gate_fallback = True  # pylint: disable=protected-access
+        manager._refresh_values()  # pylint: disable=protected-access
+        return manager, thermostat
+
+    return _build
+
+
+def _scheduled(hass: Any) -> list[dict[str, Any]]:
+    """Return the scheduled callbacks recorded by the suite's ``async_call_later``."""
+    return list(hass.data.get("__scheduled__", []))
+
+
+async def _fire(hass: Any) -> None:
+    """Run every pending scheduled callback, then drain the created tasks.
+
+    The drain happens first so the debounce has acquired its hold before the
+    deadline fires, which is the order a real instance produces.
+    """
+    await hass.async_drain()
+    for record in list(hass.data.get("__scheduled__", [])):
+        if record["cancelled"]:
+            hass.data["__scheduled__"].remove(record)
+            continue
+        hass.data["__scheduled__"].remove(record)
+        result = record["action"](None)
+        if hasattr(result, "__await__"):
+            await result
+    await hass.async_drain()
+
+
+# ---------------------------------------------------------------------------
+# 4.1 — factory and manager lifecycle
+# ---------------------------------------------------------------------------
+
+
+def test_factory_registers_once_across_a_reload(hass: Any) -> None:
+    """Registering twice must not replace the factory already in the registry."""
+    from vtherm_api import VThermAPI
+
+    factory.register_factory(hass)
+    first = VThermAPI.get_vtherm_api(hass).get_feature_manager(factory.MANAGER_NAME)
+    assert first is not None, "the factory was not registered"
+
+    factory.unregister_factory(hass)
+    factory.register_factory(hass)
+    second = VThermAPI.get_vtherm_api(hass).get_feature_manager(factory.MANAGER_NAME)
+
+    assert second is not None
+    assert second is not first, "an unload must let the reload register a new factory"
+
+    factory.register_factory(hass)
+    third = VThermAPI.get_vtherm_api(hass).get_feature_manager(factory.MANAGER_NAME)
+    assert third is second, "a second registration overwrote the registered factory"
+
+
+def test_only_a_thermostat_over_a_climate_is_supported(hass: Any) -> None:
+    """A valve- or switch-driven thermostat gets no policy."""
+    factory.register_factory(hass)
+    registered = factory.FollowManagerFactory(hass)
+
+    over_climate = FakeThermostat("uid-climate")
+    assert registered.supports(over_climate) is True
+
+    over_switch = FakeThermostat("uid-switch")
+    over_switch.entry_infos = {"thermostat_type": "thermostat_over_switch"}
+    assert registered.supports(over_switch) is False
+
+    over_valve = FakeThermostat("uid-valve")
+    over_valve.entry_infos = {"thermostat_type": "thermostat_over_valve"}
+    assert registered.supports(over_valve) is False
+
+
+def test_valve_regulation_is_still_supported(hass: Any) -> None:
+    """Valve regulation is a mode of an over-climate thermostat, not another type."""
+    registered = factory.FollowManagerFactory(hass)
+    thermostat = FakeThermostat("uid-climate")
+    thermostat.has_valve_regulation = True
+    assert registered.supports(thermostat) is True
+
+
+def test_created_manager_is_attached_to_the_thermostat(hass: Any) -> None:
+    """``create`` returns a configured policy bound to its thermostat."""
+    created = factory.FollowManagerFactory(hass).create(FakeThermostat("uid-1"))
+    created.post_init({})
+
+    assert created.is_configured is True
+    assert created.name == factory.MANAGER_NAME
+
+
+# ---------------------------------------------------------------------------
+# 4.2 — observation intake
+# ---------------------------------------------------------------------------
+
+
+async def test_a_first_usable_state_is_not_a_change(policy: Any) -> None:
+    """The state completing the initialization is ignored, and nothing is armed."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(_observation(initialized=False))
+
+    assert manager.pending is None
+    assert thermostat.demands == []
+    assert manager.last_decision["verdict"] == VERDICT_IGNORED
+
+
+async def test_a_restored_state_is_not_a_change(policy: Any) -> None:
+    """A report with no previous usable value is a restore, not a transition."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(_observation(old_value=None))
+
+    assert manager.pending is None
+    assert thermostat.demands == []
+
+
+async def test_an_unavailable_state_is_not_a_change(policy: Any) -> None:
+    """An unavailability report must not become a candidate."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.AVAILABILITY,
+            new_value="unavailable",
+            old_value="heat",
+        )
+    )
+
+    assert manager.pending is None
+    assert thermostat.demands == []
+
+
+async def test_a_disappearance_discards_the_pending_candidate(policy: Any) -> None:
+    """The value a vanished equipment reported can no longer be confirmed."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    assert manager.pending is not None, "the candidate was not armed"
+
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.REMOVED,
+            new_value=None,
+            old_value=21.0,
+        )
+    )
+
+    assert manager.pending is None, "the pending decision survived the disappearance"
+    await _fire(hass_of(thermostat, manager))
+    assert thermostat.demands == [], "a command was sent for a vanished equipment"
+
+
+async def test_a_real_transition_is_evaluated(policy: Any) -> None:
+    """A delivered change between two usable states becomes a candidate."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    assert manager.pending is not None
+    assert manager.pending.value == 21.0
+    assert thermostat.demands == []
+
+
+def hass_of(thermostat: Any, manager: FollowManager) -> Any:
+    """Return the hass of the policy, for the rare call that needs it."""
+    del thermostat
+    return manager.hass
+
+
+# ---------------------------------------------------------------------------
+# 4.3 — echo and ambiguity
+# ---------------------------------------------------------------------------
+
+
+async def test_an_equal_setpoint_is_an_echo(policy: Any) -> None:
+    """The value the thermostat last sent is reported back by the device."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(
+        _observation(new_value=21.0, last_sent=21.0)
+    )
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_ECHO
+    assert thermostat.demands == []
+
+
+async def test_half_a_step_is_ambiguous(policy: Any) -> None:
+    """A setpoint inside the configured tolerance of the last sent one is ignored."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(
+        _observation(new_value=21.5, last_sent=21.0, step=0.5)
+    )
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_AMBIGUOUS
+    assert thermostat.demands == []
+
+
+async def test_a_ratio_of_zero_keeps_only_the_exact_echo(policy: Any) -> None:
+    """With no tolerance, a distinct setpoint inside one step is a candidate."""
+    manager, thermostat = policy({CONF_AMBIGUITY_STEP_RATIO: 0})
+    await manager.async_on_underlying_observed(
+        _observation(new_value=21.4, last_sent=21.0, step=0.5)
+    )
+
+    assert manager.pending is not None
+    assert manager.pending.value == pytest.approx(21.4)
+
+
+async def test_the_thermostat_step_is_the_fallback(policy: Any) -> None:
+    """An equipment publishing no step falls back to the thermostat's step."""
+    manager, thermostat = policy()
+    thermostat.target_temperature_step = 1.0
+    await manager.async_on_underlying_observed(
+        _observation(new_value=22.0, last_sent=21.0, step=None)
+    )
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_AMBIGUOUS
+
+
+async def test_a_first_report_without_reference_is_admissible(policy: Any) -> None:
+    """With no last sent value, a distinct setpoint is a candidate."""
+    manager, _ = policy()
+    await manager.async_on_underlying_observed(
+        _observation(new_value=23.0, last_sent=None)
+    )
+
+    assert manager.pending is not None
+    assert manager.pending.value == 23.0
+
+
+# ---------------------------------------------------------------------------
+# 4.4 — candidate validation
+# ---------------------------------------------------------------------------
+
+
+async def test_a_non_finite_setpoint_is_refused(policy: Any) -> None:
+    """A non-numeric report is refused and arms nothing."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(
+        _observation(new_value="hot", target=None)
+    )
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_OUT_OF_BOUNDS
+    assert thermostat.demands == []
+
+
+async def test_a_setpoint_outside_the_bounds_is_refused(policy: Any) -> None:
+    """A value outside the thermostat bounds is refused."""
+    manager, _ = policy()
+    await manager.async_on_underlying_observed(
+        _observation(new_value=45.0, target=45.0, minimum=7.0, maximum=35.0)
+    )
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_OUT_OF_BOUNDS
+
+
+async def test_a_refusal_leaves_the_pending_candidate_untouched(policy: Any) -> None:
+    """A refused report must not cancel the candidate already waiting."""
+    manager, _ = policy()
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    pending = manager.pending
+    assert pending is not None
+
+    await manager.async_on_underlying_observed(
+        _observation(new_value=999.0, target=999.0)
+    )
+
+    assert (
+        manager.pending is pending
+    ), "a refused report disturbed the pending candidate"
+
+
+# ---------------------------------------------------------------------------
+# 4.5 — post-off window
+# ---------------------------------------------------------------------------
+
+
+async def test_a_setpoint_reported_after_off_is_ignored(policy: Any) -> None:
+    """The device moving its own setpoint right after an OFF is not a gesture."""
+    manager, thermostat = policy({CONF_OFF_SETTLE_DELAY_SEC: 15})
+    asked_at = thermostat.now - timedelta(seconds=5)
+    await manager.async_on_underlying_observed(
+        _observation(new_value=18.0, last_off=asked_at)
+    )
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_SETTLING
+
+
+async def test_a_setpoint_after_the_window_is_followed(policy: Any) -> None:
+    """Once the window has elapsed, a distinct setpoint becomes a candidate."""
+    manager, thermostat = policy({CONF_OFF_SETTLE_DELAY_SEC: 15})
+    asked_at = thermostat.now - timedelta(seconds=30)
+    await manager.async_on_underlying_observed(
+        _observation(new_value=18.0, last_off=asked_at)
+    )
+
+    assert manager.pending is not None
+
+
+async def test_a_zero_delay_disables_the_window(policy: Any) -> None:
+    """A configured delay of zero means the window does not exist."""
+    manager, thermostat = policy({CONF_OFF_SETTLE_DELAY_SEC: 0})
+    asked_at = thermostat.now - timedelta(seconds=1)
+    await manager.async_on_underlying_observed(
+        _observation(new_value=18.0, last_off=asked_at)
+    )
+
+    assert manager.pending is not None
+
+
+async def test_an_off_thermostat_does_not_block_a_setpoint(policy: Any) -> None:
+    """Being off is not the window: only a recent OFF command is."""
+    manager, thermostat = policy({CONF_OFF_SETTLE_DELAY_SEC: 15})
+    thermostat.vtherm_hvac_mode = "off"
+    thermostat.requested_hvac_mode = "off"
+    await manager.async_on_underlying_observed(
+        _observation(new_value=18.0, hvac_mode="off", last_off=None)
+    )
+
+    assert manager.pending is not None, "an off thermostat wrongly blocked the setpoint"
+
+
+# ---------------------------------------------------------------------------
+# 4.6 — debounce
+# ---------------------------------------------------------------------------
+
+
+async def test_a_candidate_is_applied_after_the_delay(policy: Any) -> None:
+    """The deadline is the configured delay, and applying it submits a demand."""
+    manager, thermostat = policy({CONF_CANDIDATE_DELAY_SEC: 7})
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    scheduled = _scheduled(manager.hass)
+    assert [record["delay"] for record in scheduled if not record["cancelled"]] == [7.0]
+
+    await _fire(manager.hass)
+
+    assert len(thermostat.demands) == 1
+    demand = thermostat.demands[0]
+    assert demand.target_temperature == 21.0
+    assert demand.as_manual_gesture is True
+    assert demand.echo_of_device_state is True
+    assert demand.expected_revision == 1
+    assert demand.origin == DEMAND_ORIGIN
+    assert manager.last_decision["verdict"] == VERDICT_APPLIED
+
+
+async def test_a_repeated_identical_report_does_not_restart_the_delay(
+    policy: Any,
+) -> None:
+    """The device repeating itself must not postpone the decision forever."""
+    manager, _ = policy({CONF_CANDIDATE_DELAY_SEC: 5})
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    armed = [record for record in _scheduled(manager.hass) if not record["cancelled"]]
+    assert len(armed) == 1
+
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    still_armed = [
+        record for record in _scheduled(manager.hass) if not record["cancelled"]
+    ]
+    assert still_armed == armed, "the identical report restarted the deadline"
+
+
+async def test_a_different_value_replaces_the_candidate(policy: Any) -> None:
+    """A new setpoint replaces the pending one and restarts the delay."""
+    manager, thermostat = policy({CONF_CANDIDATE_DELAY_SEC: 5})
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    await manager.async_on_underlying_observed(_observation(new_value=22.0))
+
+    assert manager.pending is not None
+    assert manager.pending.value == 22.0
+
+    await _fire(manager.hass)
+
+    assert [demand.target_temperature for demand in thermostat.demands] == [22.0]
+
+
+async def test_a_moved_intention_drops_the_candidate(policy: Any) -> None:
+    """A candidate the user made obsolete is never applied."""
+    manager, thermostat = policy({CONF_CANDIDATE_DELAY_SEC: 5})
+    await manager.async_on_underlying_observed(_observation(new_value=21.0, revision=1))
+
+    thermostat.intention_revision = 2
+    await _fire(manager.hass)
+
+    assert thermostat.demands == []
+    assert manager.last_decision["verdict"] == VERDICT_DROPPED
+
+
+async def test_the_duplicate_restart_is_configurable(policy: Any) -> None:
+    """When configured, an identical report restarts the deadline."""
+    manager, _ = policy(
+        {CONF_CANDIDATE_DELAY_SEC: 5, CONF_RESTART_CANDIDATE_ON_DUPLICATE: True}
+    )
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    first = manager.pending
+    assert first is not None
+
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    armed = [record for record in _scheduled(manager.hass) if not record["cancelled"]]
+    assert len(armed) == 1, "the previous timer was not replaced"
+    assert manager.pending is not first
+
+
+# ---------------------------------------------------------------------------
+# 4.7 — timed-preset hold around the debounce
+# ---------------------------------------------------------------------------
+
+
+async def test_the_hold_is_taken_while_the_candidate_waits(policy: Any) -> None:
+    """The expiration is suspended for the duration of the debounce."""
+    manager, thermostat = policy({CONF_CANDIDATE_DELAY_SEC: 9})
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    await manager.hass.async_drain()
+
+    assert thermostat.holds == [(DEMAND_ORIGIN, 9.0)]
+    assert manager.pending is not None and manager.pending.hold_token is not None
+
+
+async def test_the_hold_is_released_when_the_candidate_is_applied(policy: Any) -> None:
+    """A decided candidate releases the suspension it took."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    await manager.hass.async_drain()
+    token = manager.pending.hold_token
+
+    await _fire(manager.hass)
+
+    assert token in thermostat.released
+
+
+async def test_the_hold_is_released_when_the_candidate_is_dropped(policy: Any) -> None:
+    """A discarded candidate cannot leave an expiration suspended."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    await manager.hass.async_drain()
+    token = manager.pending.hold_token
+
+    await manager.async_on_underlying_observed(
+        _observation(kind=UnderlyingObservationKind.REMOVED, new_value=None)
+    )
+    await manager.hass.async_drain()
+
+    assert token in thermostat.released
+
+
+async def test_the_hold_is_released_when_the_candidate_is_replaced(policy: Any) -> None:
+    """Replacing the candidate releases the hold of the previous one."""
+    manager, thermostat = policy()
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    await manager.hass.async_drain()
+    token = manager.pending.hold_token
+
+    await manager.async_on_underlying_observed(_observation(new_value=22.0))
+    await manager.hass.async_drain()
+
+    assert token in thermostat.released
+
+
+async def test_the_debounce_proceeds_without_an_available_hold(policy: Any) -> None:
+    """A refused hold is not a blocker: the candidate is still applied."""
+    manager, thermostat = policy()
+    thermostat.hold_raises = True
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    await manager.hass.async_drain()
+
+    assert manager.pending is not None and manager.pending.hold_token is None
+
+    await _fire(manager.hass)
+    assert len(thermostat.demands) == 1
+
+
+# ---------------------------------------------------------------------------
+# 4.8 — HVAC mode adoption
+# ---------------------------------------------------------------------------
+
+
+async def test_a_mode_offered_by_the_thermostat_is_adopted(policy: Any) -> None:
+    """A real transition towards an offered mode becomes the requested mode."""
+    manager, thermostat = policy()
+    thermostat.underlying_diagnostics = (Underlying("climate.device"),)
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.HVAC_MODE,
+            new_value="cool",
+            old_value="heat",
+        )
+    )
+
+    assert len(thermostat.demands) == 1
+    assert thermostat.demands[0].hvac_mode == "cool"
+    assert manager.last_decision["verdict"] == VERDICT_APPLIED
+
+
+async def test_a_mode_forced_by_a_protection_is_an_echo(policy: Any) -> None:
+    """A mode equal to the effective one must not overwrite the requested one."""
+    manager, thermostat = policy()
+    thermostat.vtherm_hvac_mode = "off"
+    thermostat.requested_hvac_mode = "heat"
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.HVAC_MODE, new_value="off", old_value="heat"
+        )
+    )
+
+    assert thermostat.demands == []
+    assert thermostat.requested_hvac_mode == "heat"
+    assert manager.last_decision["verdict"] == VERDICT_ECHO
+
+
+async def test_a_mode_not_offered_is_ignored(policy: Any) -> None:
+    """A mode the thermostat does not offer creates no intention."""
+    manager, thermostat = policy()
+    thermostat.vtherm_hvac_modes = ["heat", "off"]
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.HVAC_MODE, new_value="cool", old_value="heat"
+        )
+    )
+
+    assert thermostat.demands == []
+    assert manager.last_decision["verdict"] == VERDICT_NOT_ALIGNED
+
+
+async def test_a_misaligned_equipment_blocks_the_mode(policy: Any) -> None:
+    """One equipment out of line is enough to refuse the mode."""
+    manager, thermostat = policy()
+    thermostat.underlying_diagnostics = (
+        Underlying("climate.device"),
+        Underlying("climate.other", observed_hvac_mode="cool"),
+    )
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.HVAC_MODE,
+            new_value="cool",
+            old_value="heat",
+            equipment="climate.device",
+        )
+    )
+
+    assert thermostat.demands == []
+    assert manager.last_decision["reason"] == "equipment_not_aligned"
+
+
+async def test_a_single_equipment_needs_no_alignment(policy: Any) -> None:
+    """With one equipment the alignment check is skipped."""
+    manager, thermostat = policy()
+    thermostat.underlying_diagnostics = (Underlying("climate.device"),)
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.HVAC_MODE, new_value="cool", old_value="heat"
+        )
+    )
+
+    assert len(thermostat.demands) == 1
+
+
+async def test_a_mode_adoption_cancels_a_pending_setpoint(policy: Any) -> None:
+    """The setpoint of the previous mode is meaningless once the mode changes."""
+    manager, thermostat = policy()
+    thermostat.underlying_diagnostics = (Underlying("climate.device"),)
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    assert manager.pending is not None
+
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.HVAC_MODE,
+            new_value="cool",
+            old_value="heat",
+            target=None,
+        )
+    )
+
+    assert manager.pending is None, "the pending setpoint survived the mode change"
+
+
+# ---------------------------------------------------------------------------
+# 4.9 — mixed report ordering
+# ---------------------------------------------------------------------------
+
+
+async def test_a_mixed_report_applies_its_mode_before_its_setpoint(policy: Any) -> None:
+    """The mode is evaluated first, then the setpoint of the same report."""
+    manager, thermostat = policy()
+    thermostat.underlying_diagnostics = (Underlying("climate.device"),)
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.HVAC_MODE,
+            new_value="cool",
+            old_value="heat",
+            target=21.0,
+        )
+    )
+
+    assert len(thermostat.demands) == 1
+    assert thermostat.demands[0].hvac_mode == "cool"
+    assert manager.pending is not None and manager.pending.value == 21.0
+
+
+async def test_a_refused_mode_does_not_block_the_setpoint(policy: Any) -> None:
+    """A mode the thermostat does not offer leaves the setpoint evaluated."""
+    manager, thermostat = policy()
+    thermostat.vtherm_hvac_modes = ["heat", "off"]
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.HVAC_MODE,
+            new_value="cool",
+            old_value="heat",
+            target=21.0,
+        )
+    )
+
+    assert thermostat.demands == []
+    assert manager.pending is not None and manager.pending.value == 21.0
+
+
+# ---------------------------------------------------------------------------
+# 4.10 — after-send budget
+# ---------------------------------------------------------------------------
+
+
+def _report(
+    *,
+    origin: str = DEMAND_ORIGIN,
+    outcome: UnderlyingCommandOutcome = UnderlyingCommandOutcome.SENT,
+    equipment: str = "climate.device",
+) -> UnderlyingCommandReport:
+    """Build one command report of the contract."""
+    return UnderlyingCommandReport(
+        climate_entity_id=equipment,
+        kind=UnderlyingCommandKind.TARGET_TEMPERATURE,
+        hvac_mode="heat",
+        target_temperature=21.0,
+        origin=origin,
+        outcome=outcome,
+        is_deferred=False,
+        demand_id="demand-1",
+        monotonic=0.0,
+    )
+
+
+async def test_a_budget_of_one_bounds_the_induced_commands(policy: Any) -> None:
+    """Once the budget is consumed, a further admissible change is not induced."""
+    manager, thermostat = policy({CONF_MAX_INDUCED_COMMANDS: 1})
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    await _fire(manager.hass)
+    assert len(thermostat.demands) == 1
+
+    await manager.async_on_underlying_command_sent(_report())
+    assert manager.budget.consumed == 1
+
+    await manager.async_on_underlying_observed(_observation(new_value=22.0))
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_BUDGET_EXHAUSTED
+
+
+async def test_a_budget_of_zero_suspends_the_induced_commands(policy: Any) -> None:
+    """A budget of zero is a legitimate setting, not a missing value."""
+    manager, thermostat = policy({CONF_MAX_INDUCED_COMMANDS: 0})
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_BUDGET_EXHAUSTED
+    assert thermostat.demands == []
+
+
+async def test_an_unsent_command_consumes_nothing(policy: Any) -> None:
+    """Only a command that really left costs one unit."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 3})
+    for outcome in (
+        UnderlyingCommandOutcome.ALREADY_IN_PLACE,
+        UnderlyingCommandOutcome.BLOCKED,
+        UnderlyingCommandOutcome.SHED,
+        UnderlyingCommandOutcome.FAILED,
+    ):
+        await manager.async_on_underlying_command_sent(_report(outcome=outcome))
+
+    assert manager.budget.consumed == 0
+
+
+async def test_an_ordinary_command_is_not_counted(policy: Any) -> None:
+    """A command of the thermostat produces no report with this policy's origin."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 3})
+    await manager.async_on_underlying_command_sent(_report(origin=""))
+
+    assert manager.budget.consumed == 0
+
+
+async def test_a_user_command_is_not_blocked_by_an_exhausted_budget(
+    policy: Any,
+) -> None:
+    """An exhausted budget only stops what the *policy* induces."""
+    manager, thermostat = policy({CONF_MAX_INDUCED_COMMANDS: 1})
+    await manager.async_on_underlying_command_sent(_report())
+    assert manager.budget.exhausted is True
+
+    # A user gesture rearms the policy: the next change is admissible again.
+    await manager.async_on_external_command(
+        ExternalCommandInfo(
+            kind=ExternalCommandKind.TEMPERATURE,
+            source=ExternalCommandSource.USER,
+            origin=None,
+            intention_revision=2,
+            monotonic=0.0,
+        )
+    )
+
+    assert manager.budget.consumed == 0
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    assert manager.pending is not None
+
+
+async def test_the_ceiling_reason_is_reported(policy: Any) -> None:
+    """The trace says the budget stopped the policy, not that nothing happened."""
+    manager, thermostat = policy({CONF_MAX_INDUCED_COMMANDS: 1})
+    await manager.async_on_underlying_command_sent(_report())
+
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    assert manager.last_decision["reason"] == manager.budget.reason
+    assert thermostat.demands == []
+
+
+# ---------------------------------------------------------------------------
+# 4.11 — intention rearming
+# ---------------------------------------------------------------------------
+
+
+async def test_a_user_command_discards_pending_and_restores_the_budget(
+    policy: Any,
+) -> None:
+    """A gesture on the thermostat forgets what the policy was about to do."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 2})
+    await manager.async_on_underlying_command_sent(_report())
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    assert manager.pending is not None
+
+    await manager.async_on_external_command(
+        ExternalCommandInfo(
+            kind=ExternalCommandKind.HVAC_MODE,
+            source=ExternalCommandSource.USER,
+            origin=None,
+            intention_revision=2,
+            monotonic=0.0,
+        )
+    )
+
+    assert manager.pending is None
+    assert manager.budget.consumed == 0
+
+
+async def test_an_internal_operation_does_not_rearm(policy: Any) -> None:
+    """A valve recalibration must not grant a fresh budget."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 1})
+    await manager.async_on_underlying_command_sent(_report())
+    assert manager.budget.exhausted is True
+
+    await manager.async_on_external_command(
+        ExternalCommandInfo(
+            kind=ExternalCommandKind.RECALIBRATION,
+            source=ExternalCommandSource.INTERNAL,
+            origin=None,
+            intention_revision=2,
+            monotonic=0.0,
+        )
+    )
+
+    assert manager.budget.consumed == 1
+    assert manager.budget.exhausted is True
+
+
+async def test_a_plugin_demand_does_not_rearm(policy: Any) -> None:
+    """Rearming on our own demand would remove the loop protection entirely."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 1})
+    await manager.async_on_underlying_command_sent(_report())
+
+    await manager.async_on_external_command(
+        ExternalCommandInfo(
+            kind=ExternalCommandKind.TEMPERATURE,
+            source=ExternalCommandSource.USER,
+            origin=DEMAND_ORIGIN,
+            intention_revision=2,
+            monotonic=0.0,
+        )
+    )
+
+    assert manager.budget.consumed == 1
+
+
+async def test_the_switch_does_not_restore_the_budget(policy: Any) -> None:
+    """An off/on cycle is a pause, not a rearm."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 1})
+    await manager.async_on_underlying_command_sent(_report())
+
+    await manager.async_on_enabled_changed(False)
+    await manager.async_on_enabled_changed(True)
+
+    assert manager.budget.consumed == 1, "the switch restored the budget"
+
+
+# ---------------------------------------------------------------------------
+# 4.12 — failure containment
+# ---------------------------------------------------------------------------
+
+
+async def test_a_failing_evaluation_is_contained(policy: Any) -> None:
+    """An exception in the policy is logged and never escapes to the thermostat."""
+    manager, thermostat = policy()
+
+    async def _boom(observation: UnderlyingObservation) -> None:
+        raise RuntimeError("boom")
+
+    manager._async_evaluate = _boom  # type: ignore[method-assign]  # pylint: disable=protected-access
+
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    assert thermostat.demands == []
+
+
+async def test_a_refusing_thermostat_is_contained(policy: Any) -> None:
+    """A core that raises while applying a demand leaves the policy consistent."""
+    manager, thermostat = policy()
+    thermostat.raise_on_demand = RuntimeError("core exploded")
+
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    await _fire(manager.hass)
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] != VERDICT_APPLIED
+
+
+# ---------------------------------------------------------------------------
+# 4.13 — no decision while the thermostat refuses demands
+# ---------------------------------------------------------------------------
+
+
+async def test_no_decision_while_demands_are_refused(policy: Any) -> None:
+    """A thermostat running an exclusive operation is left alone."""
+    manager, thermostat = policy()
+    thermostat.accepts_external_demands = False
+
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_NOT_ACCEPTING
+    assert thermostat.demands == []
+
+
+async def test_the_policy_never_reads_a_recalibration_flag() -> None:
+    """The blind window is accepted, not compensated by reading core-private state.
+
+    The check is made on the **code** of the module, not its prose: the docstring
+    explains the accepted blind window on purpose, and a grep would confuse that
+    explanation with an access. What matters is that no identifier — attribute or
+    call — of the policy names a recalibration.
+    """
+    import ast
+
+    tree = ast.parse(MANAGER_SOURCE.read_text(encoding="utf-8"))
+    identifiers = (
+        {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        | {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        | {
+            node.func.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+    )
+
+    offenders = sorted(name for name in identifiers if "recalibr" in name.lower())
+    assert (
+        offenders == []
+    ), f"the policy reads core-private recalibration state: {offenders}"
+
+
+# ---------------------------------------------------------------------------
+# The gate and the verdict vocabulary
+# ---------------------------------------------------------------------------
+
+
+async def test_a_switch_off_takes_no_decision(policy: Any) -> None:
+    """With the switch off the policy is inactive, whatever the change is."""
+    manager, thermostat = policy()
+    await manager.async_on_enabled_changed(False)
+
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    assert manager.pending is None
+    assert manager.last_decision["verdict"] == VERDICT_DISABLED
+    assert thermostat.demands == []
+
+
+def test_every_verdict_used_by_the_policy_is_declared() -> None:
+    """A verdict outside the closed vocabulary would make the trace incomparable."""
+    from custom_components.vtherm_follow_device_changes import const
+
+    source = MANAGER_SOURCE.read_text(encoding="utf-8")
+    declared = set(const.VERDICTS)
+
+    for name in dir(const):
+        if not name.startswith("VERDICT_"):
+            continue
+        value = getattr(const, name)
+        assert value in declared, f"{name} is not part of the closed vocabulary"
+        if name == "VERDICT_REFUSED":
+            continue
+        assert f"VERDICT_{value.upper()}" in source or value in source
+
+
+def test_the_manager_implements_only_the_hooks_it_needs() -> None:
+    """The policy satisfies the optional contracts by *having* the method."""
+    for method in (
+        "async_on_underlying_observed",
+        "async_on_underlying_command_sent",
+        "async_on_external_command",
+    ):
+        assert inspect.iscoroutinefunction(
+            getattr(FollowManager, method)
+        ), f"{method} must be a coroutine"

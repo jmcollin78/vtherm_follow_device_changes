@@ -26,6 +26,7 @@ import asyncio
 import importlib
 import inspect
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -215,6 +216,95 @@ def test_translation_scaffolding_for_the_config_flow() -> None:
         assert "init" in catalogue["options"]["step"]
         assert catalogue["config"]["abort"], "abort reasons must be declared"
         assert "follow_device_changes" in catalogue["entity"]["switch"]
+
+
+# ---------------------------------------------------------------------------
+# Task 7.3 — the integration catalogue covers every key the code can produce
+# ---------------------------------------------------------------------------
+
+#: The fields the options and reconfigure forms draw, taken from the single
+#: declared table rather than written again here. A new field reaches both forms
+#: without this test changing, and a form that forgets to translate it fails.
+FIELD_KEYS = tuple(field.key for field in const.CONFIG_FIELDS)
+
+#: The error codes ``config_store.validate_values`` can put in the ``errors`` map
+#: and ``websocket.py`` can report. Declared here so a catalogue that misses one
+#: fails even before a user triggers it.
+VALIDATION_ERRORS = (
+    const.ERR_UNKNOWN_FIELD,
+    const.ERR_INVALID_TYPE,
+    const.ERR_OUT_OF_RANGE,
+    const.ERR_INVALID_VALUES,
+)
+
+
+def test_translation_covers_every_declared_field() -> None:
+    """Each field of the declared table has a label and a description.
+
+    ``CONFIG_FIELDS`` is the single description of a setting: the options form,
+    the reconfigure form and the dashboard write path all read it. A field that
+    the catalogue does not translate renders as its raw snake-case key in the
+    options dialog, which is exactly what this test refuses.
+    """
+    for path in (EN_PATH, FR_PATH):
+        catalogue = _load_json(path)
+        for form in ("reconfigure", "init"):
+            step = (
+                catalogue["config"]["step"][form]
+                if form == "reconfigure"
+                else catalogue["options"]["step"][form]
+            )
+            for key in FIELD_KEYS:
+                assert key in step.get("data", {}), f"{path.name}:{form}.data.{key}"
+                assert key in step.get(
+                    "data_description", {}
+                ), f"{path.name}:{form}.data_description.{key}"
+
+
+def test_translation_covers_every_validation_error() -> None:
+    """A refused write has a sentence in the user's language.
+
+    Home Assistant renders a missing error key as the raw code, so a user would
+    read ``out_of_range`` instead of being told the value is out of bounds.
+    """
+    for path in (EN_PATH, FR_PATH):
+        catalogue = _load_json(path)
+        declared = catalogue["config"]["error"]
+        for code in VALIDATION_ERRORS:
+            assert code in declared, f"{path.name}:config.error.{code}"
+
+
+def test_translation_covers_every_abort_reason() -> None:
+    """Every ``async_abort`` reason of the flow is translated.
+
+    The reasons are read from the source rather than listed by hand: a new abort
+    branch that nobody translates is then caught here instead of showing an
+    empty dialog.
+    """
+    source = (INTEGRATION_DIR / "config_flow.py").read_text(encoding="utf-8")
+    reasons = set(re.findall(r'async_abort\(reason="([a-z_]+)"', source))
+    assert reasons, "no abort reason found — did the flow change shape?"
+
+    for path in (EN_PATH, FR_PATH):
+        catalogue = _load_json(path)
+        declared = catalogue["config"]["abort"]
+        for reason in sorted(reasons):
+            assert reason in declared, f"{path.name}:config.abort.{reason}"
+
+
+def test_translation_covers_every_form_step() -> None:
+    """Every ``async_show_form`` step is translated, in the branch it belongs to."""
+    source = (INTEGRATION_DIR / "config_flow.py").read_text(encoding="utf-8")
+    steps = set(re.findall(r'async_show_form\(\s*step_id="([a-z_]+)"', source))
+    assert steps, "no form step found — did the flow change shape?"
+
+    for path in (EN_PATH, FR_PATH):
+        catalogue = _load_json(path)
+        # A step is either a creation form (``config``) or an options form
+        # (``options``); the flow decides which, so either place is accepted.
+        declared = set(catalogue["config"]["step"]) | set(catalogue["options"]["step"])
+        for step in sorted(steps):
+            assert step in declared, f"{path.name}: no translation for step {step}"
 
 
 # ---------------------------------------------------------------------------

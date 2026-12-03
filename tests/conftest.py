@@ -263,18 +263,75 @@ def _install_homeassistant_stubs() -> None:
         def remove(self, entity_id: str) -> None:
             self._states.pop(entity_id, None)
 
+    class _StaticPathConfig:
+        """A static path registration, as Home Assistant stores it.
+
+        The real class is a frozen dataclass whose fields are read by the HTTP
+        component when it serves a request. A test that only checks "something
+        was registered" would pass on a wrong path, so the fields are kept
+        exactly as ``StaticPathConfig(url_path, path, cache_headers=...)``.
+        """
+
+        def __init__(
+            self, url_path: str, path: str, cache_headers: bool = True
+        ) -> None:
+            self.url_path = url_path
+            self.path = path
+            self.cache_headers = cache_headers
+
+        def __repr__(self) -> str:
+            return f"<StaticPathConfig {self.url_path} -> {self.path}>"
+
+    class _HttpStub:
+        """The slice of ``hass.http`` the integration touches.
+
+        Registering a static path is the only call: it is recorded, so a test can
+        assert both the URL the bundle is served under and the folder it points
+        at. ``raise_on_register`` lets a test reproduce the ``RuntimeError`` Home
+        Assistant raises when the path is already served, which is what a reload
+        must survive.
+        """
+
+        def __init__(self) -> None:
+            self.static_paths: list[Any] = []
+            self.raise_on_register: Exception | None = None
+
+        async def async_register_static_paths(self, configs: list[Any]) -> None:
+            """Register paths, refusing a duplicate like the real component.
+
+            Home Assistant raises ``RuntimeError`` when a URL path is already
+            served. Reproducing that refusal is what makes the integration's
+            guard meaningful: without it a reload would silently register the
+            same route twice and the test would still pass.
+            """
+            if self.raise_on_register is not None:
+                raise self.raise_on_register
+            for config in configs:
+                if any(p.url_path == config.url_path for p in self.static_paths):
+                    raise RuntimeError(
+                        f"Static path already registered: {config.url_path}"
+                    )
+                self.static_paths.append(config)
+
     class _ConfigEntriesManager:
         """In-memory stand-in for ``hass.config_entries``.
 
         Only the surface the plugin touches is provided: listing the entries of
-        a domain, fetching one by id, adding one, and updating one. Adding an
-        entry allocates a deterministic id, so a test can name an entry it did
-        not create without depending on the order of creation.
+        a domain, fetching one by id, adding one, updating one, and the platform
+        forwarding the entry setup drives. Adding an entry allocates a
+        deterministic id, so a test can name an entry it did not create without
+        depending on the order of creation.
         """
 
         def __init__(self) -> None:
             self._entries: dict[str, Any] = {}
             self._next_id = 1
+            #: Platforms forwarded per entry id, as the plugin asked for them.
+            self.forwarded: dict[str, list[str]] = {}
+            #: Platforms unloaded per entry id.
+            self.unloaded: dict[str, list[str]] = {}
+            #: Unload result, so a test can make a platform refuse to unload.
+            self.unload_result = True
 
         def async_entries(self, domain: str | None = None) -> list[Any]:
             entries = list(self._entries.values())
@@ -297,10 +354,22 @@ def _install_homeassistant_stubs() -> None:
             return entry
 
         def async_add(self, entry: Any) -> Any:
+            """Add an entry and expose its setup as an awaitable.
+
+            ``ConfigEntries.async_add`` is a coroutine on a real core: it stores
+            the entry and then sets it up. The stub stores the entry
+            **synchronously** — the fixtures create entries that a test inspects
+            without loading anything — and returns an object that performs the
+            setup when awaited, and does nothing when it is not. That is
+            deliberately not a coroutine: a coroutine a test never awaits would
+            raise ``RuntimeWarning`` at collection, whereas an awaitable object
+            that is ignored is simply an entry that stays unloaded, exactly like
+            today's fixtures.
+            """
             entry.entry_id = f"entry-{self._next_id}"
             self._next_id += 1
             self._entries[entry.entry_id] = entry
-            return entry
+            return _EntrySetup(self._hass, entry)
 
         def async_entries_for_unique_id(self, domain: str, unique_id: str) -> list[Any]:
             return [
@@ -328,27 +397,135 @@ def _install_homeassistant_stubs() -> None:
         def async_remove(self, entry_id: str) -> Any:
             return self._entries.pop(entry_id, None)
 
+        async def async_forward_entry_setups(
+            self, entry: Any, platforms: tuple[str, ...] | list[str]
+        ) -> None:
+            """Run the platform setups, as Home Assistant does on entry load.
+
+            The integration's own ``async_setup_entry`` is what the real core
+            calls; the stub calls it so a test exercises the same path. Each
+            platform module is **imported** first, exactly as the real component
+            does: reading ``sys.modules`` alone would find the module only when
+            something else happened to import it, so a platform that the
+            integration never imports eagerly would silently never be set up —
+            and the test would pass on a wiring that creates no entity.
+            """
+            self.forwarded[entry.entry_id] = list(platforms)
+            for platform in platforms:
+                module_name = f"custom_components.{entry.domain}.{platform}"
+                try:
+                    module = importlib.import_module(module_name)
+                except ImportError:
+                    continue
+                setup = getattr(module, "async_setup_entry", None)
+                if setup is None:
+                    continue
+                callback = self.platform_callback(entry)
+                await setup(self._hass, entry, callback)
+
+        async def async_unload_platforms(
+            self, entry: Any, platforms: tuple[str, ...] | list[str]
+        ) -> bool:
+            """Record an unload and report the configured result."""
+            self.unloaded[entry.entry_id] = list(platforms)
+            return bool(self.unload_result)
+
+        def platform_callback(self, entry: Any) -> Any:
+            """Return the add-entities callback a platform setup receives.
+
+            The callback records what each platform added, so a test can inspect
+            the entities the plugin decided to create without a running core.
+            """
+
+            def _add(entities: list[Any]) -> None:
+                self._hass.data.setdefault("__added_entities__", []).extend(entities)
+
+            return _add
+
     class HomeAssistant:
         """The slice of the core object the plugin reads while imported."""
 
         def __init__(self) -> None:
             self.data: dict[str, Any] = {}
-            self.config = types.SimpleNamespace(time_zone="UTC", units=None)
+            self.config = types.SimpleNamespace(
+                time_zone="UTC", units=None, components=set()
+            )
             self.states = _StatesStub()
             self.services = _Placeholder("services")
-            self.bus = _Placeholder("bus")
-            self.http = _Placeholder("http")
+            self.bus = _BusStub()
+            self.http = _HttpStub()
             self.loop = None
             self.config_entries = _ConfigEntriesManager()
+            self.config_entries._hass = self
+            #: Tasks created through ``async_create_task``, awaited by
+            #: :meth:`async_drain` so a test can observe their effect.
+            self._pending_tasks: list[Any] = []
 
-        def async_create_task(self, coro: Any) -> Any:
+        def async_create_task(self, coro: Any, *args: Any, **kwargs: Any) -> Any:
+            """Record the coroutine, so a test can await it deterministically.
+
+            A real core schedules the task on the event loop. The stub keeps it
+            instead of letting it run in an unpredictable order, and :meth:`async_drain`
+            runs them when the test asks for the effect.
+            """
+            del args, kwargs
+            self._pending_tasks.append(coro)
             return coro
+
+        async def async_drain(self) -> None:
+            """Run every pending task, newest last, until none is left."""
+            while self._pending_tasks:
+                coro = self._pending_tasks.pop(0)
+                result = coro
+                if hasattr(coro, "__await__"):
+                    result = await coro
+                if result is not None and hasattr(result, "__await__"):
+                    await result
+
+        def _discard_pending_tasks(self) -> None:
+            """Close the coroutines a test never drained.
+
+            :meth:`async_create_task` records instead of scheduling, so a test
+            that only checks the immediate effect leaves its tasks pending. A
+            real core always runs them; closing them here keeps that artefact of
+            the stub out of the warnings summary without hiding a real defect.
+            """
+            while self._pending_tasks:
+                coro = self._pending_tasks.pop()
+                close = getattr(coro, "close", None)
+                if close is not None:
+                    close()
 
         def add_job(self, target: Any, *args: Any, **kwargs: Any) -> Any:
             return None
 
-        def async_run_hass_job(self, job: Any, *args: Any) -> Any:
+        def async_run_hass_job(self, job: Any, *args: Any) -> None:
             return None
+
+    class _BusStub:
+        """Minimal event bus: listeners are stored and can be fired by a test."""
+
+        def __init__(self) -> None:
+            self.listeners: dict[str, list[Any]] = {}
+            self.events: list[Any] = []
+
+        def async_listen(
+            self, event_type: str, callback: Any, *args: Any, **kwargs: Any
+        ) -> Any:
+            del args, kwargs
+            self.listeners.setdefault(event_type, []).append(callback)
+
+            def _unsub() -> None:
+                self.listeners[event_type].remove(callback)
+
+            return _unsub
+
+        def async_fire(self, event_type: str, data: dict | None = None) -> None:
+            """Fire an event to the registered listeners."""
+            event = Event(event_type, data)
+            self.events.append(event)
+            for listener in list(self.listeners.get(event_type, [])):
+                listener(event)
 
     class Event:
         """Event stub: carries its data and its context."""
@@ -393,11 +570,35 @@ def _install_homeassistant_stubs() -> None:
         MAJOR_VERSION=0,
         MINOR_VERSION=0,
         PATCH_VERSION="stub",
+        EntityCategory=_enum("EntityCategory", "CONFIG", "DIAGNOSTIC"),
+        STATE_ON="on",
+        STATE_OFF="off",
+        STATE_UNAVAILABLE="unavailable",
+        STATE_UNKNOWN="unknown",
     )
 
     # -- homeassistant.exceptions ----------------------------------------
     class HomeAssistantError(Exception):
-        """Home Assistant error stub."""
+        """Home Assistant error stub.
+
+        The real class accepts ``translation_domain``, ``translation_key`` and
+        ``translation_placeholders``: a plugin raises errors that are translated
+        by the frontend, and the attributes must survive so a test can assert
+        what a refusal names. They are kept here instead of being swallowed.
+        """
+
+        def __init__(
+            self,
+            message: str = "",
+            *,
+            translation_domain: str | None = None,
+            translation_key: str | None = None,
+            translation_placeholders: dict[str, Any] | None = None,
+        ) -> None:
+            super().__init__(message)
+            self.translation_domain = translation_domain
+            self.translation_key = translation_key
+            self.translation_placeholders = translation_placeholders
 
     class ConfigEntryError(HomeAssistantError):
         """Config entry error stub."""
@@ -474,6 +675,7 @@ def _install_homeassistant_stubs() -> None:
                 device_id=kwargs.get("device_id"),
                 disabled_by=None,
                 original_name=kwargs.get("original_name"),
+                options={},
             )
             self.entities[entity_id] = entry
             return entry
@@ -489,12 +691,41 @@ def _install_homeassistant_stubs() -> None:
             self.entities[new_entity_id] = entry
             return entry
 
+        def async_update_entity_options(
+            self, entity_id: str, domain: str, options: dict[str, Any]
+        ) -> Any:
+            """Store the per-integration options of a registry entry.
+
+            Home Assistant keeps these in ``entry.options[domain]``; the plugin
+            uses them for the adoption flag, which must survive a restart.
+            """
+            entry = self.entities.get(entity_id)
+            if entry is None:
+                return None
+            entry.options = {
+                **dict(getattr(entry, "options", None) or {}),
+                domain: options,
+            }
+            return entry
+
+        def async_remove(self, entity_id: str) -> None:
+            """Remove a live entry, moving it to the deleted ones.
+
+            Home Assistant keeps removed entries in ``deleted_entities`` so the
+            identifier is not reused accidentally; the plugin relies on that to
+            find the historical switch after its removal.
+            """
+            entry = self.entities.pop(entity_id, None)
+            if entry is not None:
+                self.deleted_entities[entity_id] = entry
+
     entity_registry_module = _module(
         "homeassistant.helpers.entity_registry",
         async_get=lambda hass: hass.data.setdefault("entity_registry", _FakeRegistry()),
         RegistryEntry=types.SimpleNamespace,
         RegistryEntryDisabler=types.SimpleNamespace,
         RegistryEntryHider=types.SimpleNamespace,
+        EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated",
         async_entries_for_device=lambda registry, device_id, **kw: [
             e for e in registry.entities.values() if e.device_id == device_id
         ],
@@ -505,11 +736,46 @@ def _install_homeassistant_stubs() -> None:
         ],
     )
 
+    class _DeviceRegistry(_FakeRegistry):
+        """Device registry stub: devices are looked up by device id."""
+
+        def async_get(self, device_id: str) -> Any:
+            return self.devices.get(device_id)
+
+        def async_get_or_create(
+            self,
+            *,
+            config_entry_id: str | None = None,
+            identifiers: Any = None,
+            **kwargs: Any,
+        ) -> Any:
+            for device in self.devices.values():
+                if identifiers and set(identifiers) & set(device.identifiers):
+                    return device
+            device_id = f"device-{len(self.devices) + 1}"
+            device = types.SimpleNamespace(
+                id=device_id,
+                identifiers=set(identifiers or ()),
+                name=kwargs.get("name"),
+                name_by_user=None,
+                config_entries={config_entry_id} if config_entry_id else set(),
+            )
+            self.devices[device_id] = device
+            return device
+
     device_registry_module = _module(
         "homeassistant.helpers.device_registry",
         DeviceInfo=DeviceInfo,
-        async_get=lambda hass: hass.data.setdefault("device_registry", _FakeRegistry()),
-        async_entries_for_config_entry=lambda registry, config_entry_id: [],
+        DeviceEntry=types.SimpleNamespace,
+        async_get=lambda hass: hass.data.setdefault(
+            "device_registry", _DeviceRegistry()
+        ),
+        async_entries_for_config_entry=lambda registry, config_entry_id: [
+            device
+            for device in getattr(registry, "devices", {}).values()
+            if config_entry_id in getattr(device, "config_entries", set())
+        ],
+        EVENT_DEVICE_REGISTRY_UPDATED="device_registry_updated",
     )
 
     storage_module = _module("homeassistant.helpers.storage")
@@ -574,9 +840,13 @@ def _install_homeassistant_stubs() -> None:
         def async_write_ha_state(self) -> None:
             return None
 
-        def async_on_remove(self, func: Callable) -> None:
-            self._on_remove = getattr(self, "_on_remove", [])
-            self._on_remove.append(func)
+        async def async_added_to_hass(self) -> None:
+            """Lifecycle hook, awaited by every entity on add."""
+            return None
+
+        async def async_will_remove_from_hass(self) -> None:
+            """Lifecycle hook, awaited on removal."""
+            return None
 
         @property
         def device_info(self) -> Any:
@@ -599,17 +869,35 @@ def _install_homeassistant_stubs() -> None:
 
     restore_state_module = _module("homeassistant.helpers.restore_state")
 
-    class RestoreEntity:
-        """Restore stub: returns whatever the fake hass was told to return."""
+    class ExtraStoredData:
+        """Base class of a restorable payload, as the real API declares it.
+
+        The real class is abstract with a single ``as_dict`` requirement; the
+        stub keeps the same surface so a subclass declaring only ``as_dict``
+        instantiates exactly as it does in Home Assistant.
+        """
+
+        def as_dict(self) -> dict[str, Any]:
+            """Return the payload to persist."""
+            raise NotImplementedError
+
+    class RestoreEntity(Entity):
+        """Restore stub: returns whatever the fake hass was told to return.
+
+        It inherits :class:`Entity` like the real class does, so the
+        ``super().async_added_to_hass()`` call of a restoring entity resolves
+        instead of raising ``AttributeError``.
+        """
 
         async def async_get_last_state(self) -> Any:
             return getattr(self, "_last_state", None)
 
-        def async_get_last_extra_data(self) -> Any:
+        async def async_get_last_extra_data(self) -> Any:
+            """Return the stored extra payload, as the real API does (async)."""
             return getattr(self, "_last_extra_data", None)
 
     restore_state_module.RestoreEntity = RestoreEntity
-    restore_state_module.RestoreStateData = types.SimpleNamespace
+    restore_state_module.ExtraStoredData = ExtraStoredData
     restore_state_module.async_get = lambda hass: hass.data.setdefault(
         "restore_state", types.SimpleNamespace(last_states={}, extra_data={})
     )
@@ -635,7 +923,8 @@ def _install_homeassistant_stubs() -> None:
         In Home Assistant a selector is a **callable** whose ``__call__``
         validates the submitted value; that is what makes ``vol.Schema`` accept
         it as a scalar validator. Le stub garde la même forme, sinon
-        la construction d'un schéma génère une erreur ``SchemaError: type de données de schéma non pris en charge``.
+        la construction d’un schéma génère une erreur ``SchemaError: type de
+        données de schéma non pris en charge``.
         """
 
         def __init__(self, config: Any = None) -> None:
@@ -668,6 +957,14 @@ def _install_homeassistant_stubs() -> None:
     config_validation_module = _module(
         "homeassistant.helpers.config_validation",
         config_entry_only_config_schema=lambda domain: {},
+        # ``cv.string`` is voluptuous' ``vol.Any(str, ...)`` marker: the WebSocket
+        # schemas accept a thermostat identifier with it, and a stub without it
+        # would refuse a schema the real core accepts.
+        string=lambda value: (
+            value
+            if isinstance(value, str)
+            else (_ for _ in ()).throw(ValueError("expected a string"))
+        ),
     )
 
     issue_registry_module = _module(
@@ -676,9 +973,61 @@ def _install_homeassistant_stubs() -> None:
         async_delete_issue=lambda *a, **k: None,
     )
 
-    typing_module = _module("homeassistant.helpers.typing")
-    typing_module.ConfigType = dict
-    typing_module.StateType = Any
+    # -- homeassistant.helpers.event -------------------------------------
+    #: Delay callbacks scheduled through ``async_call_later``, per hass. A test
+    #: fires them itself with :func:`run_scheduled`, so the timing of a retry is
+    #: asserted rather than slept through.
+    def async_call_later(
+        hass: Any, delay: float, action: Callable
+    ) -> Callable[[], None]:
+        """Schedule ``action`` and return its canceller, without a real timer.
+
+        Home Assistant runs ``action`` after ``delay`` seconds on the loop and
+        returns a callable that cancels it. The stub records both, so a test can
+        assert the delay and then decide when the callback runs.
+        """
+        scheduled = hass.data.setdefault("__scheduled__", [])
+        record = {"delay": delay, "action": action, "cancelled": False}
+
+        def _cancel() -> None:
+            record["cancelled"] = True
+
+        record["cancel"] = _cancel
+        scheduled.append(record)
+        return _cancel
+
+    def async_track_time_interval(
+        hass: Any, action: Callable, interval: Any
+    ) -> Callable[[], None]:
+        """Register a repeating callback without starting a timer."""
+        listeners = hass.data.setdefault("__intervals__", [])
+        listeners.append({"action": action, "interval": interval})
+
+        def _unsub() -> None:
+            listeners.remove({"action": action, "interval": interval})
+
+        return _unsub
+
+    def async_track_state_change_event(
+        hass: Any, entity_ids: Any, action: Callable
+    ) -> Callable[[], None]:
+        """Register a state listener without a real event bus."""
+        listeners = hass.data.setdefault("__state_listeners__", [])
+        record = {"entity_ids": entity_ids, "action": action}
+        listeners.append(record)
+
+        def _unsub() -> None:
+            listeners.remove(record)
+
+        return _unsub
+
+    event_module = _module(
+        "homeassistant.helpers.event",
+        async_call_later=async_call_later,
+        async_track_time_interval=async_track_time_interval,
+        async_track_state_change_event=async_track_state_change_event,
+        EVENT_HOMEASSISTANT_STOP="homeassistant_stop",
+    )
 
     helpers_module.storage = storage_module
     helpers_module.dispatcher = dispatcher_module
@@ -692,7 +1041,7 @@ def _install_homeassistant_stubs() -> None:
     helpers_module.selector = selector_module
     helpers_module.config_validation = config_validation_module
     helpers_module.issue_registry = issue_registry_module
-    helpers_module.typing = typing_module
+    helpers_module.event = event_module
 
     # -- homeassistant.components ----------------------------------------
     components_module = _module("homeassistant.components")
@@ -707,7 +1056,7 @@ def _install_homeassistant_stubs() -> None:
     http_module = _module(
         "homeassistant.components.http",
         HomeAssistantView=HomeAssistantView,
-        StaticPathConfig=_Placeholder("StaticPathConfig"),
+        StaticPathConfig=_StaticPathConfig,
         async_register_static_paths=lambda hass, configs: None,
     )
     http_auth_module = _module(
@@ -769,33 +1118,62 @@ def _install_homeassistant_stubs() -> None:
     websocket_api_module = _module("homeassistant.components.websocket_api")
 
     class _WebsocketDecorator:
-        """Decorator stub recording the commands registered by the plugin."""
+        """Decorator stub mirroring the real ``websocket_api`` module.
+
+        The real decorators leave two attributes on the handler — ``_ws_command``
+        and ``_ws_schema`` — and the registration reads exactly those. A stub that
+        recorded commands by itself but never tagged the handler would let a plugin
+        pass its tests while never being registrable on a real instance.
+        """
 
         def __init__(self) -> None:
             self.commands: dict[str, Callable] = {}
 
         def websocket_command(self, schema: dict) -> Callable:
+            """Tag a handler, as the real decorator does."""
+
             def _decorator(func: Callable) -> Callable:
+                command = schema.get("type", "unknown")
                 func._ws_schema = schema  # type: ignore[attr-defined]
-                self.commands[schema.get("type", "unknown")] = func
+                func._ws_command = command  # type: ignore[attr-defined]
+                self.commands[command] = func
                 return func
 
             return _decorator
 
         @staticmethod
         def require_admin(func: Callable) -> Callable:
+            """Pass through: the admin check is the core's concern, not the test's."""
+            return func
+
+        @staticmethod
+        def async_response(func: Callable) -> Callable:
+            """Return the handler unchanged, as the real decorator does.
+
+            The real one wraps an async handler in a scheduler; the stub keeps the
+            coroutine so a test can await it directly, which exercises the body
+            the core would otherwise schedule.
+            """
             return func
 
         def async_register_command(self, hass: Any, handler: Callable) -> None:
-            schema = getattr(handler, "_ws_schema", {})
-            self.commands[schema.get("type", "unknown")] = handler
+            """Record a command in ``hass.data``, where the real one keeps them."""
+            command = getattr(handler, "_ws_command", None)
+            if command is None:
+                schema = getattr(handler, "_ws_schema", None) or {}
+                command = schema.get("type", "unknown")
+            self.commands[command] = handler
+            hass.data.setdefault("websocket_api", {})[command] = (
+                handler,
+                getattr(handler, "_ws_schema", None),
+            )
 
     _ws = _WebsocketDecorator()
     websocket_api_module.websocket_command = _ws.websocket_command
     websocket_api_module.require_admin = _ws.require_admin
+    websocket_api_module.async_response = _ws.async_response
     websocket_api_module.async_register_command = _ws.async_register_command
     websocket_api_module.ActiveConnection = _Placeholder("ActiveConnection")
-    websocket_api_module.async_response = lambda *a, **k: None
     websocket_api_module.async_handle_exception = lambda *a, **k: None
     websocket_api_module.async_respond = lambda *a, **k: None
     websocket_api_module.connection_class = lambda cls: cls
@@ -820,6 +1198,7 @@ def _install_homeassistant_stubs() -> None:
             data: dict | None = None,
             options: dict | None = None,
             title: str = "Instance",
+            **extra: Any,
         ) -> None:
             self.domain = domain
             self.entry_id = entry_id
@@ -827,8 +1206,44 @@ def _install_homeassistant_stubs() -> None:
             self.data = dict(data or {})
             self.options = dict(options or {})
             self.title = title
+            # The real constructor takes these keyword-only arguments and has no
+            # default for most of them: an integration building an entry passes
+            # them, so the stub must accept them rather than raise TypeError.
+            self.source = extra.pop("source", "user")
+            self.version = extra.pop("version", 1)
+            self.minor_version = extra.pop("minor_version", 1)
+            self.discovery_keys = extra.pop("discovery_keys", {})
+            self.subentries_data = extra.pop("subentries_data", None)
+            for key, value in extra.items():
+                setattr(self, key, value)
+            #: Callbacks run when the entry is unloaded, newest last.
+            self._on_unload: list[Any] = []
+            #: Update listeners registered through ``add_update_listener``.
+            self.update_listeners: list[Any] = []
             self.state = _EnumLike("LOADED")
             self.runtime_data = None
+
+        def async_on_unload(self, func: Any) -> Any:
+            """Record a callback to run on unload, as the real entry does."""
+            self._on_unload.append(func)
+            return func
+
+        def add_update_listener(self, func: Any) -> Any:
+            """Record an update listener and return its unsubscribe callback."""
+            self.update_listeners.append(func)
+
+            def _unsub() -> None:
+                self.update_listeners.remove(func)
+
+            return _unsub
+
+        async def async_run_on_unload(self) -> None:
+            """Run the recorded unload callbacks, newest first, once."""
+            while self._on_unload:
+                callback = self._on_unload.pop()
+                result = callback()
+                if hasattr(result, "__await__"):
+                    await result
 
         def __repr__(self) -> str:
             return f"<ConfigEntry {self.domain}/{self.entry_id}>"
@@ -1029,7 +1444,9 @@ def hass() -> Any:
     """
     from homeassistant.core import HomeAssistant
 
-    return HomeAssistant()
+    instance = HomeAssistant()
+    yield instance
+    instance._discard_pending_tasks()
 
 
 @pytest.fixture
@@ -1093,6 +1510,34 @@ def add_dedicated_entry(hass: Any, make_entry: Any) -> Any:
 
 
 @pytest.fixture
+def run_scheduled(hass: Any) -> Any:
+    """Run the callbacks scheduled through ``async_call_later``.
+
+    A retry is scheduled rather than slept through: the test asserts the delay it
+    was given, then runs it explicitly once the world has changed, which makes the
+    behaviour deterministic instead of timing-dependent.
+    """
+
+    async def _run(only_delay: float | None = None) -> int:
+        records = list(hass.data.get("__scheduled__", []))
+        ran = 0
+        for record in records:
+            if record["cancelled"]:
+                continue
+            if only_delay is not None and record["delay"] != only_delay:
+                continue
+            hass.data["__scheduled__"].remove(record)
+            result = record["action"](None)
+            await hass.async_drain()
+            if hasattr(result, "__await__"):
+                await result
+            ran += 1
+        return ran
+
+    return _run
+
+
+@pytest.fixture
 def register_thermostat(hass: Any) -> Any:
     """Register a thermostat entity in the registry and its state machine.
 
@@ -1123,3 +1568,178 @@ def register_thermostat(hass: Any) -> Any:
         return entry
 
     return _register
+
+
+@pytest.fixture
+def register_thermostat_entry(hass: Any) -> Any:
+    """Register a thermostat integration entry and its climate entity.
+
+    Eligibility is read from the thermostat **config entry** (its declared type),
+    never guessed from the entity identifier. A test therefore has to create both:
+    the entry that states the type, and the climate entity that ties the entry to a
+    device, so the switch can be attached where Home Assistant would attach it.
+
+    Args:
+        vtherm_uid: The thermostat unique id, the plugin's stable reference.
+        thermostat_type: The type stored in the entry data, e.g.
+            ``thermostat_over_climate``.
+        device: Whether to also create the device and link the entity to it.
+        name: Display name of the thermostat device.
+
+    Returns:
+        The created config entry.
+    """
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    def _register(
+        vtherm_uid: str = "vtherm-uid-1",
+        thermostat_type: str = "thermostat_over_climate",
+        *,
+        device: bool = True,
+        name: str = "Thermostat",
+    ) -> Any:
+        entry = ConfigEntry(
+            domain="versatile_thermostat",
+            unique_id=vtherm_uid,
+            data={"thermostat_type": thermostat_type},
+            options={},
+            title=name,
+        )
+        entry = hass.config_entries.async_add(entry)
+
+        device_id = None
+        if device:
+            device_entry = dr.async_get(hass).async_get_or_create(
+                config_entry_id=entry.entry_id,
+                identifiers={("versatile_thermostat", vtherm_uid)},
+                name=name,
+            )
+            device_id = device_entry.id
+
+        entity_registry = er.async_get(hass)
+        registry_entry = entity_registry.async_get_or_create(
+            "climate",
+            "versatile_thermostat",
+            vtherm_uid,
+            suggested_object_id=f"thermostat_{vtherm_uid}",
+            config_entry=entry,
+            device_id=device_id,
+        )
+        hass.states.set(registry_entry.entity_id, "heat", name=name)
+        return entry
+
+    return _register
+
+
+@pytest.fixture
+def add_switch_callback(hass: Any, add_global_entry: Any) -> Any:
+    """Publish the switch platform callback, as a platform setup would.
+
+    The switch is hosted by the global entry, and its creation is driven by the
+    thermostat lifecycle. A test that exercises that lifecycle must therefore make
+    the platform callback available first, exactly like a real setup does.
+    """
+    from custom_components.vtherm_follow_device_changes import registry
+
+    def _add(entry: Any | None = None) -> Any:
+        from custom_components.vtherm_follow_device_changes import config_store
+        from custom_components.vtherm_follow_device_changes.const import DOMAIN
+
+        if entry is not None:
+            hosting = entry
+        else:
+            # Reuse the global entry when the test already created one, exactly
+            # as a real platform setup resolves its host: a second global entry
+            # is impossible, so creating one would diverge from production.
+            hosting = config_store.get_global_entry(hass) or add_global_entry()
+
+        def _callback(entities: list[Any]) -> None:
+            for entity in entities:
+                # Home Assistant attaches the instance to the hass of the
+                # platform and resolves its identifier from the registry before
+                # the entity is added. Omitting either would let a test pass on
+                # an entity that could never be published in a real instance.
+                entity.hass = hass
+                if getattr(entity, "entity_id", None) is None:
+                    from homeassistant.helpers import entity_registry as er
+
+                    entity.entity_id = er.async_get(hass).async_get_entity_id(
+                        getattr(entity, "_platform", "switch"),
+                        DOMAIN,
+                        entity.unique_id,
+                    )
+            hass.data.setdefault("__added_entities__", []).extend(entities)
+
+        registry.register_callback(
+            hass, registry.PLATFORM_SWITCH, hosting.entry_id, _callback
+        )
+        return hosting
+
+    return _add
+
+
+@pytest.fixture
+def registry_module() -> Any:
+    """Return the plugin's registry module, the subject of these tests."""
+    from custom_components.vtherm_follow_device_changes import registry
+
+    return registry
+
+
+#: Attributes stored on the wrapper itself rather than on the wrapped entry.
+#: Everything else is written through, so a fixture that reconfigures the
+#: returned object changes the entry the plugin actually reads.
+_ENTRY_SETUP_OWN_ATTRIBUTES = frozenset({"_hass", "_entry"})
+
+
+class _EntrySetup:
+    """Awaitable returned by the stub ``async_add``.
+
+    It performs what the real ``ConfigEntries.async_add`` does after storing
+    the entry: it calls the integration's ``async_setup_entry``. Being an
+    object rather than a coroutine is deliberate — a test that creates an
+    entry without loading it ignores the value, and an ignored coroutine
+    would warn at garbage collection while an ignored object does not.
+
+    Attribute access is delegated to the wrapped entry, because several fixtures
+    and tests use the return value *as* the entry (``entry = await add_global_entry()``
+    then ``entry.data``). Both uses are legitimate: awaiting loads the entry,
+    reading an attribute reads it, and neither has to know about the other.
+    """
+
+    def __init__(self, hass: Any, entry: Any) -> None:
+        self._hass = hass
+        self._entry = entry
+
+    async def _run(self) -> None:
+        module = sys.modules.get(f"custom_components.{self._entry.domain}")
+        setup = getattr(module, "async_setup_entry", None)
+        if setup is not None:
+            await setup(self._hass, self._entry)
+
+    def __await__(self) -> Any:
+        return self._run().__await__()
+
+    def __getattr__(self, item: str) -> Any:
+        """Fall back to the wrapped entry for anything not defined here."""
+        if item.startswith("__"):
+            raise AttributeError(item)
+        return getattr(self._entry, item)
+
+    def __setattr__(self, item: str, value: Any) -> None:
+        """Write through to the wrapped entry, for the same reason as reads.
+
+        A test that receives this object as a fixture and reconfigures it
+        (``entry.data = {...}``, ``entry.options = {...}``) must be changing the
+        entry the plugin will read, not a wrapper the plugin never sees. Only the
+        wrapper's own bookkeeping attributes stay on the wrapper.
+        """
+        if item in _ENTRY_SETUP_OWN_ATTRIBUTES:
+            object.__setattr__(self, item, value)
+            return
+        setattr(object.__getattribute__(self, "_entry"), item, value)
+
+    def __repr__(self) -> str:
+        return f"<EntrySetup {self._entry!r}>"

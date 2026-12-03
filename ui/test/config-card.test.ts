@@ -1,0 +1,404 @@
+/**
+ * The tests of the configuration card.
+ *
+ * The card is the one place where a user writes: every test here is about what a
+ * user would otherwise have to trust. That the draft is what the drawing reads,
+ * not the stored values; that discarding writes nothing; that a save sends only
+ * what was edited; that a refusal keeps the edit and marks the field; that the
+ * grid really declares three columns; and that the action row is aligned by its
+ * own declaration rather than by the order of its children.
+ */
+
+import { describe, expect, it } from "vitest";
+import { createFakeHass } from "@vtherm/dashboard-sdk/testing";
+import type { FakeHass } from "@vtherm/dashboard-sdk/testing";
+
+import { computedStyleOf, styleTextOf, textsOf } from "./helpers.js";
+import {
+    ATTR_WS_ERRORS,
+    ATTR_WS_FIELDS,
+    ATTR_WS_SAVED,
+    ATTR_WS_SCOPE,
+    ATTR_WS_VALUES,
+    CONF_AMBIGUITY_STEP_RATIO,
+    CONF_CANDIDATE_DELAY_SEC,
+    CONF_MAX_INDUCED_COMMANDS,
+    CONF_OFF_SETTLE_DELAY_SEC,
+    CONF_RESTART_CANDIDATE_ON_DUPLICATE,
+    KIND_BOOLEAN,
+    KIND_INTEGER,
+    SCOPE_DEDICATED,
+    SCOPE_DEFAULTS,
+    WS_GET_CONFIG,
+    WS_SAVE_CONFIG,
+} from "../src/keys.js";
+import { en } from "../src/translations.js";
+import "../src/config-card.js";
+
+const THERMOSTAT = "climate.living_room";
+
+/** The five declared fields, as the server describes them. */
+const FIELDS = [
+    { key: CONF_CANDIDATE_DELAY_SEC, kind: KIND_INTEGER, min: 1, max: 30, step: 1, unit: "s" },
+    {
+        key: CONF_OFF_SETTLE_DELAY_SEC,
+        kind: KIND_INTEGER,
+        min: 0,
+        max: 120,
+        step: 1,
+        unit: "s",
+    },
+    {
+        key: CONF_MAX_INDUCED_COMMANDS,
+        kind: KIND_INTEGER,
+        min: 0,
+        max: 20,
+        step: 1,
+        unit: "commands",
+    },
+    {
+        key: CONF_AMBIGUITY_STEP_RATIO,
+        kind: KIND_INTEGER,
+        min: 0,
+        max: 5,
+        step: 1,
+        unit: "steps",
+    },
+    { key: CONF_RESTART_CANDIDATE_ON_DUPLICATE, kind: KIND_BOOLEAN },
+] as const;
+
+/** The effective values of the thermostat. */
+const VALUES = {
+    [CONF_CANDIDATE_DELAY_SEC]: 10,
+    [CONF_OFF_SETTLE_DELAY_SEC]: 15,
+    [CONF_MAX_INDUCED_COMMANDS]: 1,
+    [CONF_AMBIGUITY_STEP_RATIO]: 1,
+    [CONF_RESTART_CANDIDATE_ON_DUPLICATE]: true,
+};
+
+/** A read answer, with the given values. */
+function readAnswer(values: Readonly<Record<string, unknown>> = VALUES) {
+    return {
+        [ATTR_WS_SCOPE]: SCOPE_DEDICATED,
+        entry_id: "entry-1",
+        [ATTR_WS_VALUES]: values,
+        [ATTR_WS_FIELDS]: FIELDS,
+    };
+}
+
+/** What a test wants the server to answer, per command. */
+interface ServerScript {
+    readonly read?: Readonly<Record<string, unknown>>;
+    readonly readError?: string;
+    readonly save?: (values: Readonly<Record<string, unknown>>) => unknown;
+}
+
+/** Every message the card sent, in order. */
+interface Recorder {
+    readonly messages: readonly Readonly<Record<string, unknown>>[];
+}
+
+/** Mount a card answering from a scripted server. */
+async function mountCard(
+    script: ServerScript = {},
+): Promise<{ card: HTMLElement; hass: FakeHass; recorder: Recorder }> {
+    const messages: Readonly<Record<string, unknown>>[] = [];
+    const hass = createFakeHass({ language: "en" });
+    hass.setState(THERMOSTAT, "heat", {});
+    hass.setWebSocketHandler((message) => {
+        messages.push(message);
+        if (message.type === WS_GET_CONFIG) {
+            if (script.readError !== undefined) {
+                return Promise.reject({ code: script.readError });
+            }
+            return Promise.resolve(script.read ?? readAnswer());
+        }
+        if (message.type === WS_SAVE_CONFIG) {
+            const values = (message[ATTR_WS_VALUES] ?? {}) as Readonly<Record<string, unknown>>;
+            if (script.save !== undefined) {
+                return Promise.resolve(script.save(values));
+            }
+            return Promise.resolve({
+                ...readAnswer({ ...VALUES, ...values }),
+                [ATTR_WS_ERRORS]: {},
+                [ATTR_WS_SAVED]: true,
+            });
+        }
+        return Promise.reject({ code: "unknown_command" });
+    });
+
+    const card = document.createElement("vtherm-follow-device-changes-card");
+    (card as HTMLElement & { hass?: unknown }).hass = hass;
+    (card as HTMLElement & { thermostatId?: string }).thermostatId = THERMOSTAT;
+    document.body.append(card);
+    await settle(card);
+    return { card, hass, recorder: { messages } };
+}
+
+/** Wait until the card has finished every pending render and load. */
+async function settle(card: HTMLElement): Promise<void> {
+    for (let round = 0; round < 8; round += 1) {
+        await (card as HTMLElement & { updateComplete?: Promise<unknown> }).updateComplete;
+        await Promise.resolve();
+    }
+}
+
+/** The root of a card's shadow tree. */
+function shadowOf(card: HTMLElement): ShadowRoot {
+    const shadow = card.shadowRoot;
+    if (shadow === null) {
+        throw new Error("The card has no shadow root");
+    }
+    return shadow;
+}
+
+/** The button whose label is the given catalogue string. */
+function button(card: HTMLElement, label: string): HTMLButtonElement | undefined {
+    return [...shadowOf(card).querySelectorAll("button")].find(
+        (candidate) => candidate.textContent?.trim() === label,
+    );
+}
+
+/** Set one field of the draft, through the selector's own event. */
+async function setField(card: HTMLElement, key: string, value: unknown): Promise<void> {
+    const selector = shadowOf(card).querySelector(`[data-field="${key}"] ha-selector`);
+    if (selector === null) {
+        throw new Error(`The field ${key} is not drawn`);
+    }
+    selector.dispatchEvent(
+        new CustomEvent("value-changed", {
+            detail: { value },
+            bubbles: true,
+            composed: true,
+        }),
+    );
+    await settle(card);
+}
+
+/** The declared grid of a card. */
+function gridColumns(card: HTMLElement): string {
+    const fields = shadowOf(card).querySelector(".fields");
+    if (fields === null) {
+        throw new Error("The card draws no field grid");
+    }
+    return computedStyleOf(fields, "gridTemplateColumns");
+}
+
+describe("loading", () => {
+    it("draws the five declared fields once the server answered", async () => {
+        const { card } = await mountCard();
+        const drawn = shadowOf(card).querySelectorAll("[data-field]");
+        expect(drawn).toHaveLength(5);
+    });
+
+    it("says so when the server refused the read", async () => {
+        const { card } = await mountCard({ readError: "no_config_entry" });
+        expect(shadowOf(card).textContent).toContain(en["error.no_config_entry"]);
+    });
+});
+
+describe("the draft", () => {
+    it("is seeded from the effective values", async () => {
+        const { card } = await mountCard();
+        // Nothing was edited, so nothing is offered to write.
+        const reset = button(card, en["config.reset_draft"]);
+        expect(reset).toBeUndefined();
+        expect(card.getAttribute("data-dirty")).toBe("false");
+    });
+
+    it("marks the card dirty as soon as a field is edited", async () => {
+        const { card } = await mountCard();
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        expect(card.getAttribute("data-dirty")).toBe("true");
+    });
+
+    it("redraws the scenario from the draft, before any save", async () => {
+        const { card, recorder } = await mountCard();
+        const before = shadowOf(card).querySelectorAll("[data-command]").length;
+        await setField(card, CONF_MAX_INDUCED_COMMANDS, 2);
+        const after = shadowOf(card).querySelectorAll("[data-command]").length;
+        expect(after).toBeGreaterThan(before);
+        // The drawing is a pure function of the draft: nothing was asked.
+        expect(recorder.messages.filter((m) => m.type === WS_SAVE_CONFIG)).toHaveLength(0);
+    });
+});
+
+describe("discarding", () => {
+    it("writes nothing", async () => {
+        const { card, recorder } = await mountCard();
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        button(card, en["config.discard"])?.click();
+        await settle(card);
+        expect(recorder.messages.filter((m) => m.type === WS_SAVE_CONFIG)).toHaveLength(0);
+    });
+
+    it("restores the effective values", async () => {
+        const { card } = await mountCard();
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 25);
+        expect(card.getAttribute("data-dirty")).toBe("true");
+        button(card, en["config.discard"])?.click();
+        await settle(card);
+        expect(card.getAttribute("data-dirty")).toBe("false");
+    });
+});
+
+describe("saving", () => {
+    it("sends only the fields that were edited", async () => {
+        const { card, recorder } = await mountCard();
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        button(card, en["config.save"])?.click();
+        await settle(card);
+        const writes = recorder.messages.filter((m) => m.type === WS_SAVE_CONFIG);
+        expect(writes).toHaveLength(1);
+        expect(writes[0]?.[ATTR_WS_VALUES]).toEqual({ [CONF_CANDIDATE_DELAY_SEC]: 20 });
+    });
+
+    it("keeps the edit and marks the field when the server refuses it", async () => {
+        const { card } = await mountCard({
+            save: () => ({
+                ...readAnswer(),
+                [ATTR_WS_ERRORS]: { [CONF_CANDIDATE_DELAY_SEC]: "out_of_range" },
+                [ATTR_WS_SAVED]: false,
+            }),
+        });
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        button(card, en["config.save"])?.click();
+        await settle(card);
+
+        const field = shadowOf(card).querySelector(
+            `[data-field="${CONF_CANDIDATE_DELAY_SEC}"]`,
+        );
+        expect(field?.getAttribute("data-error")).toBe("true");
+        expect(field?.textContent).toContain(en["error.out_of_range"]);
+        // A refusal is not a discard: the user's value is still there to fix.
+        expect(card.getAttribute("data-dirty")).toBe("true");
+    });
+
+    it("clears the draft once the server accepted it", async () => {
+        const { card } = await mountCard();
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        button(card, en["config.save"])?.click();
+        await settle(card);
+        expect(card.getAttribute("data-dirty")).toBe("false");
+    });
+});
+
+describe("a read-only card", () => {
+    it("refuses an edit when no entry owns the values yet", async () => {
+        const { card, recorder } = await mountCard({
+            read: {
+                ...readAnswer(),
+                [ATTR_WS_SCOPE]: SCOPE_DEFAULTS,
+                entry_id: null,
+            },
+        });
+        // `ha-selector` is Home Assistant's own component and does not exist out
+        // of it, so what is asserted is what the card itself controls: the field
+        // is drawn disabled, and an edit that arrives anyway is refused instead of
+        // offering a save that could not happen.
+        expect(shadowOf(card).textContent).toContain(en["config.scope.defaults"]);
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        expect(card.getAttribute("data-dirty")).toBe("false");
+        expect(recorder.messages.filter((m) => m.type === WS_SAVE_CONFIG)).toHaveLength(0);
+    });
+
+    it("accepts an edit when an entry owns the values", async () => {
+        const { card } = await mountCard();
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        expect(card.getAttribute("data-dirty")).toBe("true");
+        expect(shadowOf(card).textContent).toContain(en["config.scope.dedicated"]);
+    });
+});
+
+describe("the field grid", () => {
+    it("declares three columns", async () => {
+        const { card } = await mountCard();
+        expect(gridColumns(card)).toBe("repeat(3, minmax(0, 1fr))");
+    });
+
+    it("narrows to two columns, then to one, on a small container", async () => {
+        const { card } = await mountCard();
+        const styles = styleTextOf(card);
+        // The rules are declared against the card's own width, not the window's,
+        // so the grid follows the panel the dashboard gives it.
+        expect(styles).toContain("container-type: inline-size");
+        expect(styles).toMatch(
+            /@container card \(max-width: 620px\)\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s,
+        );
+        expect(styles).toMatch(
+            /@container card \(max-width: 380px\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s,
+        );
+    });
+
+    it("lets a cell shrink instead of clipping", async () => {
+        const { card } = await mountCard();
+        // `minmax(0, 1fr)` is what makes a long selector shrink rather than
+        // overflow its column; `1fr` alone would keep a minimum of `auto`.
+        expect(gridColumns(card)).toContain("minmax(0, 1fr)");
+        expect(styleTextOf(card)).toMatch(/\.fields\s*\{[^}]*overflow:\s*hidden/s);
+    });
+});
+
+describe("the action row", () => {
+    it("is aligned to the right by its own declaration", async () => {
+        const { card } = await mountCard();
+        const actions = shadowOf(card).querySelector(".card-actions");
+        expect(actions).not.toBeNull();
+        // Read from the stylesheet, so removing the rule fails the test.
+        expect(styleTextOf(card)).toMatch(
+            /\.card-actions\s*\{[^}]*justify-content:\s*flex-end/s,
+        );
+    });
+
+    it("isolates the destructive action at the left edge", async () => {
+        const { card } = await mountCard();
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        expect(styleTextOf(card)).toMatch(
+            /\.card-actions\s+\.danger\s*\{[^}]*margin-right:\s*auto/s,
+        );
+        // The destructive action is the first child, so `margin-right: auto`
+        // pushes everything else to the right edge.
+        const actions = shadowOf(card).querySelector(".card-actions");
+        expect(actions?.firstElementChild?.classList.contains("danger")).toBe(true);
+    });
+
+    it("puts the save action last", async () => {
+        const { card } = await mountCard();
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        const labels = textsOf(shadowOf(card), ".card-actions button");
+        expect(labels.at(-1)).toBe(en["config.save"]);
+    });
+});
+
+describe("a value the drawing cannot use", () => {
+    it("keeps the card editable when the stored value is out of bounds", async () => {
+        const { card } = await mountCard({
+            read: readAnswer({ ...VALUES, [CONF_CANDIDATE_DELAY_SEC]: 999 }),
+        });
+        // The drawing names the field it substituted, and the edit still works.
+        expect(shadowOf(card).textContent).toContain(fieldLabel(CONF_CANDIDATE_DELAY_SEC));
+        expect(shadowOf(card).querySelectorAll(".examples .example").length).toBeGreaterThan(0);
+        await setField(card, CONF_OFF_SETTLE_DELAY_SEC, 30);
+        expect(card.getAttribute("data-dirty")).toBe("true");
+    });
+
+    it("keeps the card editable when a value is missing", async () => {
+        const { card } = await mountCard({
+            read: readAnswer({
+                [CONF_OFF_SETTLE_DELAY_SEC]: 15,
+                [CONF_MAX_INDUCED_COMMANDS]: 1,
+                [CONF_AMBIGUITY_STEP_RATIO]: 1,
+                [CONF_RESTART_CANDIDATE_ON_DUPLICATE]: true,
+            }),
+        });
+        expect(shadowOf(card).querySelectorAll(".examples .example").length).toBeGreaterThan(0);
+        expect(shadowOf(card).textContent).toContain(en["config.incomplete"]);
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 12);
+        expect(card.getAttribute("data-dirty")).toBe("true");
+    });
+});
+
+/** The label the catalogue gives a config key. */
+function fieldLabel(key: string): string {
+    return en[`field.${key}` as keyof typeof en];
+}

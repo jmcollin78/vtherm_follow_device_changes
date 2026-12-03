@@ -12,15 +12,40 @@
         "data": {
           "target_entity": "Thermostat"
         }
+      },
+      "reconfigure": {
+        "title": "Follow settings",
+        "description": "These values replace the ones in force for this thermostat. The target thermostat never changes here.",
+        "data": {
+          "candidate_delay_sec": "Debounce before adopting a setpoint",
+          "off_settle_delay_sec": "Post-off window",
+          "max_induced_commands": "Commands allowed per intention",
+          "ambiguity_step_ratio": "Ambiguity threshold",
+          "restart_candidate_on_duplicate": "Restart the debounce on a repeated report"
+        },
+        "data_description": {
+          "candidate_delay_sec": "How long the equipment must report the same setpoint before it is adopted. Bounded by the thermostat's preset-expiration hold limit, so the follow can never outlive a timed preset.",
+          "off_settle_delay_sec": "Reports arriving within this window after an off command are ignored: they are a residual, not a new intention. Zero disables the window.",
+          "max_induced_commands": "The number of extra setpoint changes the plugin may emit for one user gesture. The thermostat's own requirements may still exceed it.",
+          "ambiguity_step_ratio": "A report within this many steps of the last sent setpoint is ambiguous and ignored. Zero disables the check.",
+          "restart_candidate_on_duplicate": "When a report repeats the pending one, wait the debounce again from now. Off keeps the first deadline."
+        }
       }
     },
     "error": {
       "not_a_thermostat": "The selected entity is not a thermostat of the Versatile Thermostat integration.",
-      "invalid_entity": "The selected thermostat no longer exists."
+      "invalid_entity": "The selected thermostat no longer exists.",
+      "entity_id_conflict": "The identifier {entity_id} is already used by another entity, which this integration does not own. Free it or rename it, then reload.",
+      "unknown_field": "This setting is not part of the declared follow settings and was refused.",
+      "invalid_type": "This value has the wrong type for the setting.",
+      "out_of_range": "This value is outside the bounds declared for the setting.",
+      "invalid_values": "The submitted settings were refused as a whole; nothing was written."
     },
     "abort": {
       "already_configured": "This thermostat already has a dedicated follow configuration.",
       "global_already_configured": "The default follow settings are already configured.",
+      "global_not_configured": "The default follow settings are missing. Reload the integration to recreate them.",
+      "unknown_entry": "This configuration no longer exists.",
       "reconfigure_successful": "The configuration was updated."
     }
   },
@@ -28,7 +53,21 @@
     "step": {
       "init": {
         "title": "Follow settings",
-        "description": "Every value below is declared once with its type, bounds, step and unit, and the same declaration drives this form and the dashboard write path."
+        "description": "Every value below is declared once with its type, bounds, step and unit, and the same declaration drives this form and the dashboard write path.",
+        "data": {
+          "candidate_delay_sec": "Debounce before adopting a setpoint",
+          "off_settle_delay_sec": "Post-off window",
+          "max_induced_commands": "Commands allowed per intention",
+          "ambiguity_step_ratio": "Ambiguity threshold",
+          "restart_candidate_on_duplicate": "Restart the debounce on a repeated report"
+        },
+        "data_description": {
+          "candidate_delay_sec": "How long the equipment must report the same setpoint before it is adopted. Bounded by the thermostat's preset-expiration hold limit.",
+          "off_settle_delay_sec": "Reports arriving within this window after an off command are ignored. Zero disables the window.",
+          "max_induced_commands": "The number of extra setpoint changes the plugin may emit for one user gesture.",
+          "ambiguity_step_ratio": "A report within this many steps of the last sent setpoint is ambiguous and ignored. Zero disables the check.",
+          "restart_candidate_on_duplicate": "When a report repeats the pending one, wait the debounce again from now. Off keeps the first deadline."
+        }
       }
     }
   },
@@ -37,6 +76,11 @@
       "follow_device_changes": {
         "name": "Follow device changes"
       }
+    }
+  },
+  "exceptions": {
+    "entity_id_conflict": {
+      "message": "The identifier {entity_id} is already used by another entity, which this integration does not own. Free it or rename it, then reload."
     }
   }
 }
