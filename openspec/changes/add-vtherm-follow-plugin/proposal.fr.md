@@ -43,7 +43,9 @@ Assistant publié via HACS, avec un config flow et deux formes d'entrée :
 - une entrée **globale**, créée automatiquement à la première installation, portant les
   valeurs par défaut de l'installation ;
 - des entrées **dédiées** optionnelles, une par thermostat, qui remplacent intégralement les
-  valeurs globales pour ce thermostat (aucun héritage partiel).
+  valeurs globales pour ce thermostat (aucun héritage partiel). Le thermostat visé doit être un
+  thermostat **sur un climat** (régulation par vanne incluse) : un thermostat sur un interrupteur
+  ou sur une vanne n'est pas sélectionnable, faute d'entités `climate` sous-jacentes à piloter.
 
 La résolution est `dédiée` → `globale` → valeurs par défaut internes, de sorte qu'une valeur
 effective existe toujours.
@@ -72,12 +74,15 @@ calculée depuis `last_off_sent_at`, debounce borné et protégé contre l'expir
 budget de commandes compté après envoi. Il n'écrit jamais dans un cache du core et ne recalcule
 jamais l'état effectif.
 
-**Nouvelle contribution au dashboard.** Une carte de configuration dans `vtherm_dashboard`
+**Nouvelles contributions au dashboard.** Une carte de configuration dans `vtherm_dashboard`
 (trois réglages par ligne, actions d'enregistrement et d'annulation alignées à droite) et, en
 bas de cette carte, un schéma pédagogique figé, calculé à partir des valeurs du brouillon : les
 remontées de l'équipement en flèches montantes, les commandes envoyées en flèches descendantes
 avec le compteur de budget, et un verdict par événement (`echo`, `delayed`, `applied`,
-`blocked`, `ambiguous`, `ceiling`).
+`blocked`, `ambiguous`, `ceiling`). La même carte est contribuée aux deux portées offertes par
+le dashboard : la configuration d'un thermostat, qui peut créer une surcharge dédiée, et la
+**configuration centrale**, dans le groupe des fonctionnalités optionnelles, qui édite l'entrée
+globale et n'offre aucune bascule de portée — sans thermostat, il n'y a rien à surcharger.
 
 **Nouvelle trace de décision**, bornée en mémoire, publiée comme attribut du thermostat pour que
 le widget d'aperçu montre les verdicts réels. Ce sont des données du plugin, et non une
@@ -102,9 +107,10 @@ plugin ; changer un contrat `vtherm_api`.
   et la coordination avec le preset temporisé.
 - `follow-observability` : la trace de décision bornée, sa publication comme attribut du
   thermostat, et le widget qui montre les verdicts réels dans le dashboard.
-- `follow-config-card` : la carte de configuration contribuée au dashboard — trois réglages par
-  ligne, actions d'enregistrement et d'annulation alignées à droite — et le schéma pédagogique
-  figé dessiné en son bas à partir des valeurs du brouillon, avec son vocabulaire de verdicts.
+- `follow-config-card` : la carte de configuration contribuée au dashboard — à la configuration
+  d'un thermostat et à la configuration centrale, avec trois réglages par ligne, actions
+  d'enregistrement et d'annulation alignées à droite — et le schéma pédagogique figé dessiné en
+  son bas à partir des valeurs du brouillon, avec son vocabulaire de verdicts.
 
 ### Capacités modifiées
 
@@ -124,8 +130,9 @@ Aucune : ce dépôt ne contient encore aucune capacité, et aucune spec existant
 - **Couplage au core :** le plugin n'utilise que les protocoles publics. Il ne lit aucun attribut
   privé du core et continue de fonctionner quand la politique du core et son bloc de diagnostic
   sont supprimés.
-- **Dashboard :** une nouvelle contribution `thermostat_config` et un `thermostat_widget` ; le
-  widget natif `core_sync_temp` n'est pas touché, et ce plugin n'en dépend pas.
+- **Dashboard :** une nouvelle contribution `thermostat_config`, une nouvelle contribution
+  `general_config` et un `thermostat_widget` ; le widget natif `core_sync_temp` n'est pas touché,
+  et ce plugin n'en dépend pas.
 - **Tests :** nouvelle suite Python pour la table de champs, la résolution, l'identité du switch
   et le moteur de politique, plus une suite UI pour la carte, le schéma de scénario et
   l'alignement calculé des actions.

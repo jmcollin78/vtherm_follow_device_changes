@@ -26,6 +26,47 @@ identified by a fixed, installation-wide unique identifier rather than by its ti
 - **THEN** no second global entry is created
 - **AND** the existing entry keeps its stored values
 
+#### Scenario: Global entry is the one the central page edits
+
+- **GIVEN** the global entry exists
+- **WHEN** the central configuration page of the dashboard reads or writes values
+- **THEN** the values read and written are those of the global entry
+- **AND** no dedicated entry is created or touched
+
+### Requirement: Entry point offers both branches
+
+The configuration flow SHALL dispatch its entry point to a branch that can succeed, and each
+branch SHALL have a step of its own. While the global entry does not exist, the entry point SHALL
+show a menu offering the global settings and the dedicated configuration as two choices. Once the
+global entry exists, the entry point SHALL open the dedicated configuration directly.
+
+#### Scenario: Menu shown on first add
+
+- **WHEN** a user starts the configuration flow and no global entry exists
+- **THEN** a menu offers the default settings and a configuration for one thermostat
+- **AND** no entry is created before a choice is made
+
+#### Scenario: No option is offered once it cannot succeed
+
+- **GIVEN** the global entry exists, as setup creates it
+- **WHEN** the user starts the configuration flow
+- **THEN** the flow opens the configuration for one thermostat directly, without a menu
+- **AND** the default settings are never offered
+
+#### Scenario: Dedicated entry added while the global entry exists
+
+- **GIVEN** the global entry exists
+- **WHEN** the user selects a thermostat without a dedicated configuration
+- **THEN** one dedicated entry is created for that thermostat
+- **AND** the global entry keeps its stored values
+
+#### Scenario: Global settings refused when they already exist
+
+- **GIVEN** the global entry exists
+- **WHEN** the global step is reached regardless of the entry point
+- **THEN** the flow aborts with a message saying the default settings are already configured
+- **AND** no entry is created
+
 ### Requirement: Dedicated override per thermostat
 
 The integration SHALL allow at most one dedicated entry per thermostat, selected by the
@@ -46,6 +87,50 @@ thermostat's unique identifier, and SHALL reject a second entry targeting the sa
 
 - **WHEN** the selected entity is not a thermostat of the thermostat integration
 - **THEN** the flow shows an error at the target field
+- **AND** no entry is created
+
+### Requirement: Target restricted to a thermostat the policy can drive
+
+A target SHALL be a thermostat over a climate only, valve regulation included; a thermostat over
+a switch and a thermostat over a valve SHALL be refused. The flow SHALL enforce the refusal,
+whatever way the target was submitted. The thermostat integration publishes a `climate` entity
+for every type, so the selector SHALL only narrow the choice to that integration's `climate`
+entities and SHALL NOT be relied on to exclude an unsupported thermostat.
+
+#### Scenario: Selector narrows to the thermostat integration
+
+- **GIVEN** a thermostat over a switch and a thermostat over a climate
+- **WHEN** the target of a dedicated entry is chosen
+- **THEN** the selector offers the `climate` entities of the thermostat integration
+- **AND** it cannot exclude the thermostat over a switch by type
+
+#### Scenario: Thermostat over a switch submitted as target
+
+- **GIVEN** a thermostat over a switch, which drives no underlying climate entity
+- **WHEN** it is submitted as the target
+- **THEN** the flow shows an error at the target field saying the thermostat type is not supported
+- **AND** no entry is created
+
+#### Scenario: Thermostat declaring no type refused
+
+- **GIVEN** an entity of the thermostat integration that resolves to no thermostat entry, or to an
+  entry declaring no type
+- **WHEN** it is submitted as the target
+- **THEN** the flow shows an error at the target field, naming the type as unknown
+- **AND** no entry is created
+
+#### Scenario: Valve-regulated thermostat over a climate accepted
+
+- **GIVEN** a thermostat over a climate with valve regulation, its type being
+  `thermostat_over_climate` with `auto_regulation_valve`
+- **WHEN** it is submitted as the target
+- **THEN** the entry is created
+
+#### Scenario: Thermostat over a valve submitted as target
+
+- **GIVEN** a thermostat over a valve
+- **WHEN** it is submitted as the target
+- **THEN** the flow shows an error at the target field saying the thermostat type is not supported
 - **AND** no entry is created
 
 ### Requirement: Resolution order dedicated then global then defaults

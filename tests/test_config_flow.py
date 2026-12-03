@@ -24,6 +24,7 @@ from custom_components.vtherm_follow_device_changes.const import (
     CONF_OFF_SETTLE_DELAY_SEC,
     CONF_TARGET_ENTITY,
     CONF_TARGET_VTHERM,
+    CONF_THERMOSTAT_TYPE,
     CONFIG_FIELDS,
     DEFAULT_OPTIONS,
     KIND_BOOLEAN,
@@ -46,6 +47,16 @@ def _build_flow(hass):
     return flow
 
 
+def _thermostat_entity_id(vtherm_uid: str) -> str:
+    """Return the climate entity id ``register_thermostat_entry`` creates.
+
+    The flow targets the entity, but the type it refuses is read from the
+    thermostat's config entry: a test that expects a type decision has to create
+    the entry, not only the entity.
+    """
+    return f"climate.thermostat_{vtherm_uid}"
+
+
 def _selector_configs(schema: vol.Schema) -> dict[str, object]:
     """Return the ``config`` of each field's selector, keyed by field key.
 
@@ -60,6 +71,110 @@ def _selector_configs(schema: vol.Schema) -> dict[str, object]:
 
 
 # ---------------------------------------------------------------------------
+# The entry point — it routes to a branch that can actually succeed
+# ---------------------------------------------------------------------------
+
+
+async def test_the_entry_point_offers_both_branches(hass) -> None:
+    """On a bare installation the menu offers both branches.
+
+    Without a routing step, "Add integration" could only try to create the global
+    entry, which :func:`config_store.ensure_global_entry` already created at
+    setup: the click would abort and no dedicated entry could ever be added from
+    the UI.
+    """
+    flow = _build_flow(hass)
+
+    result = await flow.async_step_user()
+
+    assert result["type"] == "menu"
+    assert result["step_id"] == "user"
+    assert result["menu_options"] == [
+        config_flow.STEP_DEFAULT_SETTINGS,
+        config_flow.STEP_THERMOSTAT,
+    ]
+
+
+async def test_the_entry_point_skips_the_menu_once_configured(
+    hass, add_global_entry
+) -> None:
+    """Once the default settings exist there is no choice left to ask.
+
+    The global entry exists as soon as the integration is set up, so the only
+    action left on "Add integration" is adding an override for one thermostat.
+    A menu holding that single option would be a click offering nothing — and
+    offering the default settings alongside it would be a one-click dead end,
+    which is exactly what this fix removes. The flow therefore opens the
+    thermostat form directly.
+    """
+    add_global_entry()
+
+    result = await _build_flow(hass).async_step_user()
+
+    assert result["type"] == "form"
+    assert result["step_id"] == config_flow.STEP_THERMOSTAT
+
+
+async def test_the_default_settings_step_still_refuses_a_second_entry(
+    hass, add_global_entry
+) -> None:
+    """Bypassing the entry point is a convenience; the step keeps its refusal.
+
+    A global entry can be removed by hand, and the entry point is only consulted
+    when a flow starts: the guard must not depend on ``async_step_user`` having
+    routed around it.
+    """
+    add_global_entry()
+
+    result = await _build_flow(hass).async_step_default_settings()
+
+    assert result == {"type": "abort", "reason": "global_already_configured"}
+
+
+async def test_a_dedicated_entry_can_be_added_while_the_global_one_exists(
+    hass, add_global_entry, register_thermostat_entry
+) -> None:
+    """The entry point reaches the dedicated branch and creates the entry.
+
+    This is the regression this test exists for: with the global entry created
+    automatically, "Add integration" used to abort with
+    ``global_already_configured`` and the thermostat form was unreachable.
+    """
+    add_global_entry()
+    register_thermostat_entry(name="Living room")
+    entity_id = _thermostat_entity_id("vtherm-uid-1")
+
+    flow = _build_flow(hass)
+
+    form = await flow.async_step_user()
+    assert form["type"] == "form"
+    assert form["step_id"] == config_flow.STEP_THERMOSTAT
+
+    result = await flow.async_step_thermostat({CONF_TARGET_ENTITY: entity_id})
+
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_TARGET_VTHERM] == "vtherm-uid-1"
+
+
+async def test_two_flows_without_a_unique_id_do_not_match(hass) -> None:
+    """A flow that has not set a unique id matches nothing.
+
+    ``is_matching`` compares unique ids; while both are ``None`` every pair would
+    look like the same entry, and Home Assistant would merge unrelated flows.
+    """
+    first = _build_flow(hass)
+    second = _build_flow(hass)
+
+    assert first.is_matching(second) is False
+
+    await first.async_set_unique_id(GLOBAL_ENTRY_UNIQUE_ID)
+    assert first.is_matching(second) is False
+
+    await second.async_set_unique_id(GLOBAL_ENTRY_UNIQUE_ID)
+    assert first.is_matching(second) is True
+
+
+# ---------------------------------------------------------------------------
 # Task 2.3 — the global entry
 # ---------------------------------------------------------------------------
 
@@ -68,7 +183,8 @@ async def test_first_install_creates_the_global_entry(hass) -> None:
     """The global entry is created with the built-in defaults, and alone."""
     flow = _build_flow(hass)
 
-    result = await flow.async_step_user()
+    await flow.async_step_user()
+    result = await flow.async_step_default_settings()
 
     assert result["type"] == "create_entry"
     assert result["title"] == config_flow.GLOBAL_ENTRY_TITLE
@@ -84,7 +200,8 @@ async def test_global_entry_is_not_duplicated(hass, add_global_entry) -> None:
     existing = add_global_entry({CONF_CANDIDATE_DELAY_SEC: 17})
 
     flow = _build_flow(hass)
-    result = await flow.async_step_user()
+    await flow.async_step_user()
+    result = await flow.async_step_default_settings()
 
     assert result == {"type": "abort", "reason": "global_already_configured"}
     assert existing.data[CONF_CANDIDATE_DELAY_SEC] == 17
@@ -96,11 +213,12 @@ async def test_global_entry_is_not_duplicated(hass, add_global_entry) -> None:
 
 
 async def test_dedicated_entry_is_seeded_from_the_effective_values(
-    hass, add_global_entry, register_thermostat
+    hass, add_global_entry, register_thermostat_entry
 ) -> None:
     """The override starts as a copy of what the thermostat runs with today."""
     add_global_entry({CONF_CANDIDATE_DELAY_SEC: 12})
-    register_thermostat("climate.living_room", "vtherm-uid-1", name="Living room")
+    register_thermostat_entry(name="Living room")
+    entity_id = _thermostat_entity_id("vtherm-uid-1")
 
     flow = _build_flow(hass)
     flow.context = {"source": "user"}
@@ -108,9 +226,7 @@ async def test_dedicated_entry_is_seeded_from_the_effective_values(
     form = await flow.async_step_thermostat()
     assert form["type"] == "form"
 
-    result = await flow.async_step_thermostat(
-        {CONF_TARGET_ENTITY: "climate.living_room"}
-    )
+    result = await flow.async_step_thermostat({CONF_TARGET_ENTITY: entity_id})
 
     assert result["type"] == "create_entry"
     assert result["data"][CONF_CANDIDATE_DELAY_SEC] == 12
@@ -119,16 +235,16 @@ async def test_dedicated_entry_is_seeded_from_the_effective_values(
 
 
 async def test_duplicate_dedicated_entry_is_aborted(
-    hass, add_global_entry, add_dedicated_entry, register_thermostat
+    hass, add_global_entry, add_dedicated_entry, register_thermostat_entry
 ) -> None:
     """One dedicated entry per thermostat, and the existing one keeps its values."""
     add_global_entry()
     existing = add_dedicated_entry("vtherm-uid-1", {CONF_CANDIDATE_DELAY_SEC: 21})
-    register_thermostat("climate.living_room", "vtherm-uid-1")
+    register_thermostat_entry()
 
     flow = _build_flow(hass)
     result = await flow.async_step_thermostat(
-        {CONF_TARGET_ENTITY: "climate.living_room"}
+        {CONF_TARGET_ENTITY: _thermostat_entity_id("vtherm-uid-1")}
     )
 
     assert result == {"type": "abort", "reason": "already_configured"}
@@ -161,9 +277,87 @@ async def test_a_climate_of_another_integration_is_refused(
 
 
 async def test_a_thermostat_without_a_global_entry_is_refused(
-    hass, register_thermostat
+    hass, register_thermostat_entry
 ) -> None:
     """There is nothing to seed a dedicated entry from."""
+    register_thermostat_entry()
+
+    flow = _build_flow(hass)
+    result = await flow.async_step_thermostat(
+        {CONF_TARGET_ENTITY: _thermostat_entity_id("vtherm-uid-1")}
+    )
+
+    assert result == {"type": "abort", "reason": "global_not_configured"}
+
+
+# ---------------------------------------------------------------------------
+# Task 2.6 — the target must be a thermostat the policy can drive
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "thermostat_type",
+    ["thermostat_over_switch", "thermostat_over_valve"],
+)
+async def test_an_unsupported_thermostat_type_is_refused(
+    hass, add_global_entry, register_thermostat_entry, thermostat_type
+) -> None:
+    """A thermostat over a switch or over a valve drives no underlying climate.
+
+    Following a change made on the equipment means commanding the underlying
+    ``climate`` entities, which those two types do not have. The refusal is made
+    on the field, and the message names the type that was refused.
+    """
+    add_global_entry()
+    register_thermostat_entry(thermostat_type=thermostat_type)
+
+    flow = _build_flow(hass)
+    result = await flow.async_step_thermostat(
+        {CONF_TARGET_ENTITY: _thermostat_entity_id("vtherm-uid-1")}
+    )
+
+    assert result["type"] == "form"
+    assert result["step_id"] == config_flow.STEP_THERMOSTAT
+    assert result["errors"] == {
+        CONF_TARGET_ENTITY: config_flow.ERROR_UNSUPPORTED_THERMOSTAT_TYPE
+    }
+    assert result["description_placeholders"] == {CONF_THERMOSTAT_TYPE: thermostat_type}
+    assert config_store.get_dedicated_entry(hass, "vtherm-uid-1") is None
+
+
+async def test_an_unsupported_thermostat_type_is_refused_before_the_duplicate(
+    hass, add_global_entry, add_dedicated_entry, register_thermostat_entry
+) -> None:
+    """The type is refused even when an entry already exists for that thermostat.
+
+    A thermostat whose type changed after its entry was created must be reported
+    as unsupported rather than as a duplicate: the duplicate aborts the flow with
+    no explanation, while the type error says what to do.
+    """
+    add_global_entry()
+    add_dedicated_entry("vtherm-uid-1")
+    register_thermostat_entry(thermostat_type="thermostat_over_switch")
+
+    flow = _build_flow(hass)
+    result = await flow.async_step_thermostat(
+        {CONF_TARGET_ENTITY: _thermostat_entity_id("vtherm-uid-1")}
+    )
+
+    assert result["errors"] == {
+        CONF_TARGET_ENTITY: config_flow.ERROR_UNSUPPORTED_THERMOSTAT_TYPE
+    }
+
+
+async def test_a_thermostat_declaring_no_type_is_refused(
+    hass, add_global_entry, register_thermostat
+) -> None:
+    """An entity alone states no type, and an untyped thermostat is not supported.
+
+    Eligibility is a fact of the thermostat's config entry. Without one there is
+    nothing to prove the policy can drive it, so it is refused rather than
+    admitted on the strength of its integration alone.
+    """
+    add_global_entry()
     register_thermostat("climate.living_room", "vtherm-uid-1")
 
     flow = _build_flow(hass)
@@ -171,7 +365,35 @@ async def test_a_thermostat_without_a_global_entry_is_refused(
         {CONF_TARGET_ENTITY: "climate.living_room"}
     )
 
-    assert result == {"type": "abort", "reason": "global_not_configured"}
+    assert result["errors"] == {
+        CONF_TARGET_ENTITY: config_flow.ERROR_UNSUPPORTED_THERMOSTAT_TYPE
+    }
+    assert result["description_placeholders"] == {
+        CONF_THERMOSTAT_TYPE: config_flow.THERMOSTAT_TYPE_UNKNOWN
+    }
+
+
+async def test_a_valve_regulated_thermostat_over_a_climate_is_accepted(
+    hass, add_global_entry, register_thermostat_entry
+) -> None:
+    """Valve regulation is a regulation mode, not a fourth type.
+
+    A valve-regulated thermostat is ``thermostat_over_climate`` with
+    ``auto_regulation_mode: auto_regulation_valve``: it drives an underlying
+    climate entity, so it must keep getting a switch rather than be excluded by
+    a rule that reads the regulation mode.
+    """
+    add_global_entry()
+    entry = register_thermostat_entry(thermostat_type="thermostat_over_climate")
+    entry.data["auto_regulation_mode"] = "auto_regulation_valve"
+
+    flow = _build_flow(hass)
+    result = await flow.async_step_thermostat(
+        {CONF_TARGET_ENTITY: _thermostat_entity_id("vtherm-uid-1")}
+    )
+
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_TARGET_VTHERM] == "vtherm-uid-1"
 
 
 # ---------------------------------------------------------------------------

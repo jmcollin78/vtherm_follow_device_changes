@@ -129,6 +129,14 @@ Five settings, per thermostat (a *dedicated* entry) or installation-wide (the
 than overriding individual keys, so a configured thermostat is never a silent mix
 of two scopes.
 
+The global entry is created by setup itself, so it already exists by the time you
+look for it. **Add integration** therefore routes to what can actually be added:
+while the global entry is missing the flow shows a menu offering both the default
+settings and a configuration for one thermostat; once the global entry exists the
+choice is gone and the thermostat form opens directly, because there is nothing
+left to install for the installation as a whole. A dedicated entry is added
+through that form, as many times as there are thermostats to configure.
+
 | Setting                                   | Key                              | Default | Bounds  | Unit     | What it does                                                                                                                                                             |
 | ----------------------------------------- | -------------------------------- | ------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Debounce before adopting a setpoint       | `candidate_delay_sec`            | 5       | 1 – 30  | s        | How long the equipment must report the same setpoint before the plugin forwards it. A repeated identical report does not restart it by default.                          |
@@ -148,7 +156,7 @@ changes the form.
 
 ## Dashboard card and widget
 
-Both require `vtherm_dashboard`. With the dashboard present, the plugin:
+These require `vtherm_dashboard`. With the dashboard present, the plugin:
 
 - serves its bundle under `/vtherm_follow_device_changes_static/`, versioned by the
   manifest version so an update is picked up instead of a cached file;
@@ -162,6 +170,13 @@ faulty field with the reason, and reports **every** faulty key at once. Below th
 form, a drawing replays what the current values would do to a set of sample
 reports — drawn from the values only, never from a recorded history, so it is the
 same drawing on a thermostat that has never decided anything.
+
+The same card is also offered in the **central configuration** of the dashboard,
+under *Optional features*, next to the pages of the sibling plugins. That page
+belongs to the installation rather than to a thermostat: it reads and writes the
+**global** entry, states that scope, and offers no action that would make the
+values specific to one thermostat. When no entry exists yet it is read-only, since
+there would be nothing to write to.
 
 The **widget** shows the recent verdicts of the thermostat. It is visible only
 while the switch is on, and displays an explicit empty state when nothing has been

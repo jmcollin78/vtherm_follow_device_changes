@@ -3,8 +3,16 @@
   "config": {
     "step": {
       "user": {
-        "title": "Default follow settings",
-        "description": "These values apply to every thermostat that has no dedicated configuration. They are created with the built-in defaults; edit them later in the integration's options."
+        "title": "VTherm Follow Device Changes",
+        "description": "Choose what to create. The default settings apply to the whole installation; a dedicated configuration replaces them for a single thermostat.",
+        "menu_options": {
+          "default_settings": "Add the default follow settings",
+          "thermostat": "Add a configuration for one thermostat"
+        },
+        "menu_option_descriptions": {
+          "default_settings": "Values used by every thermostat without a dedicated configuration. They can only be created once; afterwards they are edited in the integration's options.",
+          "thermostat": "Values replacing the default settings for a single thermostat."
+        }
       },
       "thermostat": {
         "title": "Thermostat",
@@ -34,6 +42,7 @@
     },
     "error": {
       "not_a_thermostat": "The selected entity is not a thermostat of the Versatile Thermostat integration.",
+      "unsupported_thermostat_type": "This thermostat is of type {thermostat_type}. Only a thermostat over a climate is supported, valve regulation included.",
       "invalid_entity": "The selected thermostat no longer exists.",
       "entity_id_conflict": "The identifier {entity_id} is already used by another entity, which this integration does not own. Free it or rename it, then reload.",
       "unknown_field": "This setting is not part of the declared follow settings and was refused.",

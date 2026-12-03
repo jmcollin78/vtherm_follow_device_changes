@@ -13,6 +13,8 @@ identity of the switch that the thermostat integration used to publish.
 For every thermostat whose type is a thermostat over a climate, the integration SHALL publish
 one switch on the thermostat device as soon as the integration is installed, without requiring
 a dedicated entry or any user configuration. Valve-regulated thermostats SHALL be included.
+A thermostat over a switch or over a valve SHALL never get a switch: it drives no underlying
+climate entity, so there is nothing for the policy to follow.
 
 #### Scenario: Switch exists right after installation
 

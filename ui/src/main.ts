@@ -1,20 +1,28 @@
 /**
  * The entry point of the plugin's bundle.
  *
- * It defines the two custom elements once, makes sure the Home Assistant controls
+ * It defines the custom elements once, makes sure the Home Assistant controls
  * they use are loaded, and registers the contributions. Everything else is in the
  * modules it imports.
  *
  * Visibility is decided here rather than inside the elements, so a contribution
  * that cannot apply is never even created:
  *
- * - both contributions require a thermostat the policy supports, that is one
- *   over a climate: a thermostat over a switch has no equipment to read a
- *   setpoint from, and showing a card that could never act would be a lie;
+ * - the widget and the thermostat page require a thermostat the policy supports,
+ *   that is one over a climate: a thermostat over a switch has no equipment to
+ *   read a setpoint from, and showing a card that could never act would be a lie;
  * - the widget additionally requires the trace attribute, which the manager
  *   publishes **only while the switch is on**. Its absence therefore means "the
  *   policy is off", and its presence with an empty list means "on, nothing
  *   decided yet" — the widget's empty state, which is not the same thing.
+ *
+ * The page of the central configuration is the exception: it belongs to the
+ * installation, not to a thermostat, and it edits the global entry of the
+ * integration. It therefore has no thermostat to check and is always offered, so
+ * the installation-wide settings are reachable without opening a thermostat.
+ * The same element serves it — the dashboard gives a `general_config`
+ * contribution no thermostat identifier, which is how the card knows it is the
+ * central page.
  *
  * Placement is `last` for the card, so a configuration page whose anchor section
  * is missing still shows it at the end rather than hiding it.
@@ -76,6 +84,8 @@ function thermostatOf(props: HookProps<"thermostat_widget" | "thermostat_config"
 
 // The elements take the thermostat identifier as an attribute, so they are
 // linked to the hook's props by a property binding rather than by reflection.
+// The central page gets no identifier at all, which is what makes the card read
+// and write the global entry instead of one thermostat's.
 void ensureHaControls();
 
 /** Whether this module already registered, the SDK contract being one per load. */
@@ -117,6 +127,19 @@ export function install(): void {
                     // The card owns its save bar: the values it writes are the
                     // plugin's own entries, and a write carries a scope the
                     // dashboard's draft does not know about.
+                    save_actions: "component",
+                    group: CORE_MENU_GROUPS.features,
+                    title: "contribution.card.title",
+                    icon: "mdi:thermostat-auto",
+                    placement: { last: true },
+                },
+            ],
+            general_config: [
+                {
+                    id: `${PLUGIN_ID}.general`,
+                    component: CARD_TAG,
+                    // No `visible`: this page belongs to the installation, not
+                    // to a thermostat, so there is nothing to check.
                     save_actions: "component",
                     group: CORE_MENU_GROUPS.features,
                     title: "contribution.card.title",

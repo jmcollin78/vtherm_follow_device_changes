@@ -32,7 +32,7 @@ from typing import Any
 
 import pytest
 
-from custom_components.vtherm_follow_device_changes import const
+from custom_components.vtherm_follow_device_changes import config_flow, const
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION_DIR = PROJECT_ROOT / "custom_components" / "vtherm_follow_device_changes"
@@ -305,6 +305,40 @@ def test_translation_covers_every_form_step() -> None:
         declared = set(catalogue["config"]["step"]) | set(catalogue["options"]["step"])
         for step in sorted(steps):
             assert step in declared, f"{path.name}: no translation for step {step}"
+
+
+def test_translation_covers_every_menu_option() -> None:
+    """Every option of the entry-point menu can be selected and is translated.
+
+    The menu is the only route to the global branch: an untranslated option
+    renders as its raw snake-case key, which reads as an internal identifier in
+    the "Add integration" dialog. The options are the module's ``STEP_``
+    constants, so a renamed or added branch cannot escape this check.
+    """
+    options = [
+        value
+        for name, value in vars(config_flow).items()
+        if name.startswith("STEP_") and isinstance(value, str)
+    ]
+    assert options, "the flow declares no menu option"
+
+    for path in (EN_PATH, FR_PATH):
+        catalogue = _load_json(path)
+        menu = catalogue["config"]["step"]["user"]
+        for option in options:
+            assert option in menu.get(
+                "menu_options", {}
+            ), f"{path.name}:config.step.user.menu_options.{option}"
+            assert option in menu.get(
+                "menu_option_descriptions", {}
+            ), f"{path.name}:config.step.user.menu_option_descriptions.{option}"
+
+        # Each option dispatches to a step of its own; a menu entry naming a
+        # step the flow does not define would fail at the user's first click.
+        for option in options:
+            assert hasattr(
+                config_flow.FollowDeviceChangesConfigFlow, f"async_step_{option}"
+            ), f"the menu option {option} has no async_step_{option}"
 
 
 # ---------------------------------------------------------------------------

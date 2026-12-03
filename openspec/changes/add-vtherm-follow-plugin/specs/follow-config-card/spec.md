@@ -11,7 +11,8 @@ before anything is saved.
 ### Requirement: Configuration card contributed to the thermostat configuration
 
 The integration SHALL contribute a configuration card for a thermostat, placed among the
-thermostat configuration sections, shown only for a thermostat the policy supports.
+thermostat configuration sections, shown only for a thermostat the policy supports — a
+thermostat over a climate, valve regulation included.
 
 #### Scenario: Card shown for a supported thermostat
 
@@ -21,7 +22,7 @@ thermostat configuration sections, shown only for a thermostat the policy suppor
 
 #### Scenario: Card hidden for an unsupported thermostat
 
-- **GIVEN** a thermostat over a switch
+- **GIVEN** a thermostat over a switch, or a thermostat over a valve
 - **WHEN** its configuration is displayed
 - **THEN** the card of this integration is not offered
 
@@ -30,6 +31,47 @@ thermostat configuration sections, shown only for a thermostat the policy suppor
 - **GIVEN** the section the card is placed after is absent
 - **WHEN** its configuration is displayed
 - **THEN** the card is shown at the end of the sections
+
+### Requirement: Configuration page contributed to the central configuration
+
+The integration SHALL contribute a configuration page to the central configuration of the
+dashboard, under the optional-features group, so the installation-wide settings are reachable
+without opening a thermostat. That page SHALL edit the global entry of the integration and
+SHALL be distinct from the page of a thermostat: it SHALL offer no action that makes the
+values specific to one thermostat.
+
+#### Scenario: Page offered in the central configuration
+
+- **WHEN** the central configuration of the dashboard is displayed
+- **THEN** the page of this integration is offered, under the optional features group
+- **AND** it is offered whatever thermostats the installation holds
+
+#### Scenario: The page writes to the global entry
+
+- **GIVEN** the global entry exists
+- **WHEN** a value is saved from the page
+- **THEN** the value is written to the global entry
+- **AND** no dedicated entry is created
+
+#### Scenario: No scope action on the page
+
+- **WHEN** the page is displayed
+- **THEN** it states where the values come from
+- **AND** it offers no action to make them specific to a thermostat
+
+#### Scenario: Nothing to write to
+
+- **GIVEN** no configuration entry of the integration exists
+- **WHEN** the page is displayed
+- **THEN** the values are shown read-only, with the reason stated
+- **AND** no write is attempted
+
+#### Scenario: Distinct from the page of a thermostat
+
+- **GIVEN** the configuration of a thermostat is displayed
+- **WHEN** the page of this integration is shown there
+- **THEN** it remains the page of that thermostat, which may edit a dedicated entry
+- **AND** the central page is not shown in its place
 
 ### Requirement: Card edits a draft, not the stored configuration
 

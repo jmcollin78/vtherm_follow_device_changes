@@ -3,8 +3,16 @@
   "config": {
     "step": {
       "user": {
-        "title": "Réglages de suivi par défaut",
-        "description": "Ces valeurs s'appliquent à tous les thermostats qui n'ont pas de configuration dédiée. Elles sont créées avec les valeurs par défaut ; elles se modifient ensuite dans les options de l'intégration."
+        "title": "VTherm Suivi des changements de l'appareil",
+        "description": "Choisissez ce qu'il faut créer. Les réglages par défaut valent pour toute l'installation ; une configuration dédiée les remplace pour un seul thermostat.",
+        "menu_options": {
+          "default_settings": "Ajouter les réglages de suivi par défaut",
+          "thermostat": "Ajouter une configuration pour un thermostat"
+        },
+        "menu_option_descriptions": {
+          "default_settings": "Valeurs utilisées par chaque thermostat qui n'a pas de configuration dédiée. Elles ne se créent qu'une fois : ensuite, elles se modifient dans les options de l'intégration.",
+          "thermostat": "Valeurs remplaçant les réglages par défaut pour un seul thermostat."
+        }
       },
       "thermostat": {
         "title": "Thermostat",
@@ -34,6 +42,7 @@
     },
     "error": {
       "not_a_thermostat": "L'entité sélectionnée n'est pas un thermostat de l'intégration Versatile Thermostat.",
+      "unsupported_thermostat_type": "Ce thermostat est de type {thermostat_type}. Seul un thermostat sur climat est accepté, régulation par vanne comprise.",
       "invalid_entity": "Le thermostat sélectionné n'existe plus.",
       "entity_id_conflict": "L'identifiant {entity_id} est déjà utilisé par une autre entité que cette intégration ne gère pas. Libérez-le ou renommez-le, puis rechargez.",
       "unknown_field": "Ce réglage ne fait pas partie des réglages de suivi déclarés et a été refusé.",

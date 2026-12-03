@@ -19,6 +19,7 @@ import {
     ATTR_WS_FIELDS,
     ATTR_WS_SAVED,
     ATTR_WS_SCOPE,
+    ATTR_WS_THERMOSTAT,
     ATTR_WS_VALUES,
     CONF_AMBIGUITY_STEP_RATIO,
     CONF_CANDIDATE_DELAY_SEC,
@@ -30,6 +31,7 @@ import {
     KIND_INTEGER,
     SCOPE_DEDICATED,
     SCOPE_DEFAULTS,
+    SCOPE_GLOBAL,
     WS_GET_CONFIG,
     WS_SAVE_CONFIG,
 } from "../src/keys.js";
@@ -392,6 +394,77 @@ describe("the field grid", () => {
         // overflow its column; `1fr` alone would keep a minimum of `auto`.
         expect(gridColumns(card)).toContain("minmax(0, 1fr)");
         expect(styleTextOf(card)).toMatch(/\.fields\s*\{[^}]*overflow:\s*hidden/s);
+    });
+});
+
+describe("the page of the central configuration", () => {
+    /**
+     * The dashboard gives a `general_config` contribution no thermostat
+     * identifier. An empty one is therefore how the card knows it is the central
+     * page, and the commands it sends must name no thermostat so the server
+     * resolves the global entry.
+     */
+    async function mountCentral(script: ServerScript = {}) {
+        return mountCard(script, (card) => {
+            (card as HTMLElement & { thermostatId?: string }).thermostatId = "";
+        });
+    }
+
+    /** The global entry, as the server answers for a request naming no thermostat. */
+    function globalAnswer(values: Readonly<Record<string, unknown>> = VALUES) {
+        return {
+            ...readAnswer(values),
+            [ATTR_WS_SCOPE]: SCOPE_GLOBAL,
+        };
+    }
+
+    it("reads the global entry, naming no thermostat", async () => {
+        const { card, recorder } = await mountCentral({ read: globalAnswer() });
+        const reads = recorder.messages.filter((m) => m.type === WS_GET_CONFIG);
+        expect(reads).toHaveLength(1);
+        // The key is absent, not empty: an empty string is not a thermostat
+        // identifier, and the server would reject it rather than fall back.
+        expect(reads[0]).not.toHaveProperty(ATTR_WS_THERMOSTAT);
+        expect(shadowOf(card).textContent).toContain(en["config.scope.global"]);
+    });
+
+    it("writes to the global entry, naming no thermostat", async () => {
+        const { card, recorder } = await mountCentral({ read: globalAnswer() });
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        button(card, en["config.save"])?.click();
+        await settle(card);
+
+        const writes = recorder.messages.filter((m) => m.type === WS_SAVE_CONFIG);
+        expect(writes).toHaveLength(1);
+        expect(writes[0]).not.toHaveProperty(ATTR_WS_THERMOSTAT);
+        expect(writes[0]?.[ATTR_WS_VALUES]).toEqual({ [CONF_CANDIDATE_DELAY_SEC]: 20 });
+        expect(shadowOf(card).textContent).toContain(en["config.saved"]);
+    });
+
+    it("states the scope and offers no action to narrow it to a thermostat", async () => {
+        const { card } = await mountCentral({ read: globalAnswer() });
+        const scope = shadowOf(card).querySelector(".scope");
+        expect(scope?.textContent?.trim()).toBe(en["config.scope.global"]);
+        // The page is the installation's, so nothing here may make the values
+        // specific to one thermostat: the card draws no scope switch at all, and
+        // the link to the global settings would be a link to itself.
+        const labels = textsOf(shadowOf(card), "button").join(" ");
+        expect(labels).not.toContain(en["config.scope.edit_global"]);
+        expect(shadowOf(card).querySelector(".scope button, .scope a")).toBeNull();
+    });
+
+    it("is read-only when no entry exists to write to", async () => {
+        const { card, recorder } = await mountCentral({
+            read: {
+                ...globalAnswer(),
+                [ATTR_WS_SCOPE]: SCOPE_DEFAULTS,
+                entry_id: null,
+            },
+        });
+        expect(shadowOf(card).textContent).toContain(en["config.scope.defaults"]);
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        expect(card.getAttribute("data-dirty")).toBe("false");
+        expect(recorder.messages.filter((m) => m.type === WS_SAVE_CONFIG)).toHaveLength(0);
     });
 });
 

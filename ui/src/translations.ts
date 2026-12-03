@@ -1,7 +1,7 @@
 /**
  * The catalogs of the plugin.
  *
- * Every visible text of the two contributions comes from here: the widget
+ * Every visible text of the contributions comes from here: the widget
  * title, the card title and its group, the field labels and helpers, the scope
  * controls, the verdict labels of the drawing, the annotations of the
  * neutralized events and the error messages. English gives the keys and is

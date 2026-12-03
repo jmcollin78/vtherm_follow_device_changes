@@ -1,5 +1,12 @@
 /**
- * The configuration card of one thermostat.
+ * The configuration card of one thermostat, and the page of the central
+ * configuration.
+ *
+ * The same element serves both: the contribution for a thermostat names it, and
+ * the contribution for the central configuration does not, in which case
+ * `thermostatId` stays empty and the card edits the global entry. That is the
+ * only difference — the fields, the draft, the refusal handling and the drawing
+ * are one implementation, so the two pages cannot drift apart.
  *
  * The card does **not** use the dashboard's own draft. The values it edits are
  * not the thermostat's core options: they live in the plugin's entries, and a
@@ -57,7 +64,7 @@ interface Feedback {
 }
 
 /**
- * The configuration card of one thermostat.
+ * The configuration card.
  *
  * The names `hass`, `narrow`, `values`, `errors`, `proposeChanges`, `draft`,
  * `thermostatId` and `centralValues` are reserved: the dashboard injects them
@@ -71,7 +78,12 @@ interface Feedback {
 // Registered below through `defineElement`, so that evaluating the module twice
 // cannot throw.
 export class FollowConfigCard extends FollowElement {
-    /** The identifier of the thermostat this card configures. */
+    /**
+     * The identifier of the thermostat this card configures.
+     *
+     * Empty on the page of the central configuration, which has no thermostat to
+     * name and edits the global entry instead.
+     */
     @property({ type: String, attribute: "thermostat-id" })
     thermostatId = "";
 
@@ -208,6 +220,22 @@ export class FollowConfigCard extends FollowElement {
         return Object.keys(this.changes).length > 0;
     }
 
+    /**
+     * Whether the card is the page of the central configuration.
+     *
+     * The dashboard gives no thermostat identifier to a `general_config`
+     * contribution, so an empty one *is* the central mode — there is nothing
+     * else it could mean.
+     */
+    private get isCentral(): boolean {
+        return this.thermostatId === "";
+    }
+
+    /** The thermostat to name in a command, or `undefined` for the global entry. */
+    private get targetThermostat(): string | undefined {
+        return this.isCentral ? undefined : this.thermostatId;
+    }
+
     /** Whether the card is read-only, because nothing owns the values yet. */
     private get readOnly(): boolean {
         return this.effective?.scope === SCOPE_DEFAULTS && this.effective.entryId == null;
@@ -215,9 +243,13 @@ export class FollowConfigCard extends FollowElement {
 
     /** The text describing where the effective values come from. */
     private scopeText(): string {
+        // A missing scope is a defensive case, and the sane reading of it depends
+        // on the page: the central page can never be resolving a dedicated entry,
+        // having named no thermostat to dedicate one to.
+        const fallback: Scope = this.isCentral ? SCOPE_GLOBAL : SCOPE_DEDICATED;
         const scope: Scope = isScope(this.effective?.scope)
             ? this.effective.scope
-            : SCOPE_DEDICATED;
+            : fallback;
         if (scope === SCOPE_DEDICATED) {
             return this.t("config.scope.dedicated");
         }
@@ -359,7 +391,7 @@ export class FollowConfigCard extends FollowElement {
         this.saving = true;
         this.feedback = undefined;
         try {
-            const answer = await saveConfig(this.hass!, this.thermostatId, changes);
+            const answer = await saveConfig(this.hass!, this.targetThermostat, changes);
             if (answer.saved) {
                 this.effective = answer;
                 this.edits = {};
@@ -393,18 +425,21 @@ export class FollowConfigCard extends FollowElement {
      * expired one lands in the error state with a way out.
      *
      * Everything that can go wrong happens inside the `try`, including the guard
-     * on an empty identifier, so `loaded` is set once, in `finally`, and no path
+     * on a missing `hass`, so `loaded` is set once, in `finally`, and no path
      * can leave the card stuck on the loading message.
+     *
+     * An empty `thermostatId` is not a mistake here: it is how the page of the
+     * central configuration asks for the global entry.
      */
     private async load(): Promise<void> {
         this.loaded = false;
         this.loadError = undefined;
         try {
-            if (this.thermostatId === "" || this.hass === undefined) {
+            if (this.hass === undefined) {
                 this.loadError = this.t("error.unknown");
                 return;
             }
-            this.effective = await readConfig(this.hass, this.thermostatId);
+            this.effective = await readConfig(this.hass, this.targetThermostat);
         } catch (error) {
             const code = errorCodeOf(error);
             this.loadError =
@@ -416,7 +451,7 @@ export class FollowConfigCard extends FollowElement {
 
     /** Read the configuration again, after a failure. */
     private retry(): void {
-        if (this.thermostatId === "" || this.hass === undefined) {
+        if (this.hass === undefined) {
             return;
         }
         void this.load();

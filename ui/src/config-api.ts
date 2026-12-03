@@ -132,12 +132,29 @@ async function bounded<Result>(promise: Promise<Result>): Promise<Result> {
     }
 }
 
-/** Read the effective configuration of a thermostat. */
-export async function readConfig(hass: Hass, thermostat: string): Promise<ReadAnswer> {
+/**
+ * The thermostat field of a command.
+ *
+ * An absent identifier asks for the global entry: the card contributed to the
+ * central configuration has no thermostat to name. The key is left out rather
+ * than sent empty, because the server reads a missing field and an explicit
+ * `null` the same way but an empty string is not a thermostat identifier.
+ */
+function thermostatField(
+    thermostat: string | undefined,
+): Record<string, string> {
+    return thermostat === undefined ? {} : { [ATTR_WS_THERMOSTAT]: thermostat };
+}
+
+/** Read the effective configuration of a thermostat, or the global entry. */
+export async function readConfig(
+    hass: Hass,
+    thermostat: string | undefined,
+): Promise<ReadAnswer> {
     const answer = await bounded(
         hass.callWS<Record<string, unknown>>({
             type: WS_GET_CONFIG,
-            [ATTR_WS_THERMOSTAT]: thermostat,
+            ...thermostatField(thermostat),
         }),
     );
     return readAnswer(answer);
@@ -153,13 +170,13 @@ export async function readConfig(hass: Hass, thermostat: string): Promise<ReadAn
  */
 export async function saveConfig(
     hass: Hass,
-    thermostat: string,
+    thermostat: string | undefined,
     values: Readonly<Record<string, unknown>>,
 ): Promise<SaveAnswer> {
     const answer = await bounded(
         hass.callWS<Record<string, unknown>>({
             type: WS_SAVE_CONFIG,
-            [ATTR_WS_THERMOSTAT]: thermostat,
+            ...thermostatField(thermostat),
             [ATTR_WS_VALUES]: values,
         }),
     );

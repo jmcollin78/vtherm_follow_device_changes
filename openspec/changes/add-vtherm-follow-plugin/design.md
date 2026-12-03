@@ -148,6 +148,21 @@ adoption is then refused as `intention_changed` — a real loss the hold avoids.
 because the core created the switch for valve-regulated thermostats too and excluding them would
 remove a capability users have today.
 
+The exclusion is the complement of the same set: a thermostat over a switch and a thermostat over
+a valve are **not** supported. A thermostat over a switch drives switches and a thermostat over a
+valve drives valves; neither drives an underlying `climate` entity, and following a change made on
+the equipment means commanding those underlying climates. The type is the whole criterion: it is a
+fact of the thermostat's config entry (`thermostat_type`), so no setting can admit an unsupported
+thermostat. `over_climate_valve` is the runtime name of a valve-regulated `over_climate` — the
+same `thermostat_type`, distinguished by `auto_regulation_mode: auto_regulation_valve` — so it is
+included by construction rather than by a second admission rule.
+
+The same predicate governs all three surfaces: the switch is published for a supported thermostat
+only, the configuration card is contributed for a supported thermostat only, and the target of a
+dedicated entry must be a supported thermostat. On the target, the selector narrows the list
+(domain `climate`, integration `versatile_thermostat`) but the flow refuses an unsupported type at
+the target field, because a selector is a UI hint and a service call can submit anything.
+
 Consequence documented as an accepted gap: while the valve recalibration lock is held, the
 thermostat reports `accepts_external_demands = False` and withholds observations, so the policy
 is blind for that window and takes no decision. It does not try to compensate.
@@ -254,7 +269,28 @@ The save path sends only the dirty fields, built by diffing the draft against th
 values. A refused write keeps the draft and marks the offending fields, so nothing the user typed
 is lost.
 
-### 13. Module layout mirrors the validated sibling plugin
+### 13. One card, two scopes: a shared element with a central mode
+
+The same custom element serves the thermostat page and the central page. The alternative — a
+second element — would duplicate the field grid, the scenario drawing and the save bar, and the
+two would drift apart precisely where they must agree: the same declared field table, the same
+validation errors, the same drawing.
+
+The two hooks differ in one respect the element can read from its own attributes: `general_config`
+carries no thermostat identifier. So an empty identifier **is** the central mode, not a missing
+value:
+
+- the read and the write omit the thermostat field, which the commands accept as absent and which
+  resolves to the global entry;
+- the scope sentence says where the values come from, and no scope switch is drawn — there is no
+  thermostat to be specific to, so an override action would be a promise the page cannot keep;
+- an absent global entry leaves the page read-only with the reason stated, which is the same
+  behaviour as a thermostat whose values are built-in defaults.
+
+This mirrors `vtherm_heating_failure_detection`, whose card is already shared that way, so the
+dashboard's two entry points behave alike across plugins.
+
+### 14. Module layout mirrors the validated sibling plugin
 
 Adapted from `vtherm_auto_start_stop` / `vtherm_pellet_stove`, so that reviewers and future
 maintainers read the same shapes:

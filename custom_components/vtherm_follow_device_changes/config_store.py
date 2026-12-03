@@ -180,9 +180,9 @@ async def ensure_global_entry(hass: Any) -> ConfigEntry | None:
     The switch is created at install time and hosted by the global entry, so the
     entry must exist as soon as the integration is set up: without it no switch
     could be hosted, and the policy would have nowhere to resolve its defaults
-    from. The form of ``async_step_user`` and this function create the same
-    entry, so an installation begun through the UI and one begun by a setup are
-    indistinguishable afterwards.
+    from. The form of ``async_step_default_settings`` and this function create
+    the same entry, so an installation begun through the UI and one begun by a
+    setup are indistinguishable afterwards.
 
     An existing entry is returned untouched: creating a second one is impossible
     (the unique id is fixed), and merging values into an existing entry would

@@ -44,6 +44,10 @@ CONF_THERMOSTAT_TYPE = "thermostat_type"
 #: it is a regulation mode of an ``over_climate`` thermostat, not another type.
 THERMOSTAT_TYPE_CLIMATE = "thermostat_over_climate"
 
+#: Shown in place of the type when a thermostat declares none. The refusal must
+#: name a reason even then: an untyped thermostat is not an ``over_climate``.
+THERMOSTAT_TYPE_UNKNOWN = "unknown"
+
 # ---------------------------------------------------------------------------
 # Config entry shapes
 # ---------------------------------------------------------------------------

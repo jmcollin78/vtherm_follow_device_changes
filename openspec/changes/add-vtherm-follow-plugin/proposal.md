@@ -36,7 +36,9 @@ component with a config flow and two entry shapes:
 - one **global** entry, created automatically on first install, holding installation-wide
   defaults;
 - optional **dedicated** entries, one per thermostat, that fully replace the global values
-  for that thermostat (no partial inheritance).
+  for that thermostat (no partial inheritance). The thermostat has to be a thermostat **over a
+  climate** (valve regulation included): a thermostat over a switch or over a valve is not
+  selectable, since it drives no underlying `climate` entity.
 
 Resolution is `dedicated` → `global` → built-in defaults, so an effective value always
 exists.
@@ -65,11 +67,15 @@ transitions for HVAC modes, cross-underlying alignment, the post-OFF window from
 after-send command budget. It never writes a core cache and never recalculates the effective
 state.
 
-**New dashboard contribution.** A configuration card in `vtherm_dashboard` (three settings per
+**New dashboard contributions.** A configuration card in `vtherm_dashboard` (three settings per
 row, save and discard actions aligned to the right) and, at the bottom of that card, one
 fixed pedagogical scenario drawing, computed from the draft values: the equipment reports as
 upward arrows, the commands sent as downward arrows with the budget counter, and one verdict
-per event (`echo`, `delayed`, `applied`, `blocked`, `ambiguous`, `ceiling`).
+per event (`echo`, `delayed`, `applied`, `blocked`, `ambiguous`, `ceiling`). The same card is
+contributed to both scopes the dashboard offers: the configuration of a thermostat, which may
+create a dedicated override, and the **central configuration**, under the optional-features
+group, which edits the global entry and offers no scope switch — there is nothing to override
+without a thermostat.
 
 **New decision trace**, bounded in memory, published as an attribute of the thermostat so the
 overview widget can show the real verdicts. It is plugin data, not a resurrection of the core
@@ -93,9 +99,10 @@ contributions; changing any `vtherm_api` contract.
   induced-command budget, intention rearming and timed-preset coordination.
 - `follow-observability`: the bounded decision trace, its publication as a thermostat
   attribute, and the widget that shows real verdicts in the dashboard.
-- `follow-config-card`: the configuration card contributed to the dashboard — three settings per
-  row, save and discard actions aligned to the right — and the fixed pedagogical scenario drawn
-  at its bottom from the draft values, with its verdict vocabulary.
+- `follow-config-card`: the configuration card contributed to the dashboard — to a thermostat's
+  configuration and to the central configuration, with three settings per row, save and discard
+  actions aligned to the right — and the fixed pedagogical scenario drawn at its bottom from the
+  draft values, with its verdict vocabulary.
 
 ### Modified Capabilities
 
@@ -114,8 +121,9 @@ None: this repository holds no capability yet, and no existing spec changes.
   never take another entity's identifier.
 - **Core coupling:** the plugin only uses the public protocols. It reads no private core
   attribute, and it keeps working when the core policy and its diagnostics block are removed.
-- **Dashboard:** one new `thermostat_config` seal and one `thermostat_widget`; the native
-  `core_sync_temp` widget is untouched, and this plugin does not depend on it.
+- **Dashboard:** one new `thermostat_config` seal, one new `general_config` seal and one
+  `thermostat_widget`; the native `core_sync_temp` widget is untouched, and this plugin does not
+  depend on it.
 - **Tests:** new Python suite for the field table, the resolution, the switch identity and
   the policy engine, plus a UI suite for the card, the scenario drawing and the computed
   action alignment.

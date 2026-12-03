@@ -8,8 +8,13 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
+import { CORE_MENU_GROUPS } from "@vtherm/dashboard-sdk";
 import { createFakeHost } from "@vtherm/dashboard-sdk/testing";
-import type { PlacedEntry, ThermostatVisibilityContext } from "@vtherm/dashboard-sdk";
+import type {
+    GeneralConfigVisibilityContext,
+    PlacedEntry,
+    ThermostatVisibilityContext,
+} from "@vtherm/dashboard-sdk";
 
 import { ensureTranslationsComplete } from "./helpers.js";
 import { CONFIG_KEYS, PLUGIN_ID, SCOPES, TRACE_ATTRIBUTE, VERDICTS } from "../src/keys.js";
@@ -42,16 +47,38 @@ function contextOf(
     };
 }
 
+/** A visibility context for the central configuration, which names no thermostat. */
+function generalContextOf(
+    host: ReturnType<typeof createFakeHost>,
+): GeneralConfigVisibilityContext {
+    return { hass: host.hass, values: {} };
+}
+
 describe("plugin registration", () => {
-    it("registers both contributions under the plugin id", async () => {
+    it("registers the three contributions under the plugin id", async () => {
         const { host } = await loadPlugin();
         const widget = host.resolved("thermostat_widget");
         const config = host.resolved("thermostat_config");
+        const general = host.resolved("general_config");
 
         expect(widget).toHaveLength(1);
         expect(config).toHaveLength(1);
+        expect(general).toHaveLength(1);
         expect(widget[0]?.id.startsWith(`${PLUGIN_ID}.`)).toBe(true);
         expect(config[0]?.id.startsWith(`${PLUGIN_ID}.`)).toBe(true);
+        expect(general[0]?.id.startsWith(`${PLUGIN_ID}.`)).toBe(true);
+    });
+
+    it("places the central page under the optional features", async () => {
+        const { host } = await loadPlugin();
+        const general = host.resolved("general_config")[0]?.contribution as
+            | { group?: string; placement?: unknown; icon?: string }
+            | undefined;
+        // Same group as the sibling plugins, so the entry is read as one more
+        // feature of the installation rather than as a section of its own.
+        expect(general?.group).toBe(CORE_MENU_GROUPS.features);
+        expect(general?.placement).toEqual({ last: true });
+        expect(general?.icon).toBe("mdi:thermostat-auto");
     });
 
     it("reports no placement problem", async () => {
@@ -62,11 +89,31 @@ describe("plugin registration", () => {
     it("asks the dashboard to draw no save actions for the card", async () => {
         const { host } = await loadPlugin();
         const card = host.resolved("thermostat_config")[0];
+        const general = host.resolved("general_config")[0];
         // The card owns its save bar; a dashboard-drawn one would save the wrong
         // draft, since the values live in the plugin's own entries.
         expect(
             (card?.contribution as { save_actions?: string } | undefined)?.save_actions,
         ).toBe("component");
+        expect(
+            (general?.contribution as { save_actions?: string } | undefined)?.save_actions,
+        ).toBe("component");
+    });
+});
+
+describe("the central configuration page", () => {
+    it("is offered whatever thermostats the installation holds", async () => {
+        const { host } = await loadPlugin();
+        const entries = host.resolved("general_config");
+        // No thermostat is published at all: the central page must still appear,
+        // which a visibility condition reading thermostat attributes would break.
+        expect(host.visible(entries, generalContextOf(host))).toHaveLength(1);
+    });
+
+    it("is offered next to the page of a thermostat", async () => {
+        const { host } = await loadPlugin();
+        expect(host.resolved("general_config")).toHaveLength(1);
+        expect(host.resolved("thermostat_config")).toHaveLength(1);
     });
 });
 

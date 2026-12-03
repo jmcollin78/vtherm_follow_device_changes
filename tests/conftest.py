@@ -1309,6 +1309,26 @@ def _install_homeassistant_stubs() -> None:
         def async_show_form(self, step_id: str = "", **kwargs: Any) -> dict[str, Any]:
             return {"type": "form", "step_id": step_id, **kwargs}
 
+        def async_show_menu(
+            self,
+            *,
+            step_id: str | None = None,
+            menu_options: list | None = None,
+            **kwargs,
+        ) -> dict[str, Any]:
+            """Show a menu, as Home Assistant does before dispatching an option.
+
+            The real core returns ``menu_options`` back to the frontend and then
+            re-enters the chosen step with ``user_input=None``; recording the
+            options here lets a test walk the same route.
+            """
+            return {
+                "type": "menu",
+                "step_id": step_id,
+                "menu_options": list(menu_options or []),
+                **kwargs,
+            }
+
         def async_update_reload_and_abort(
             self, entry: Any, **kwargs: Any
         ) -> dict[str, Any]:

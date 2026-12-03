@@ -1,14 +1,24 @@
 """Config flow of the follow-device-changes plugin.
 
-Two branches share one integration:
+Two branches share one integration, both reached from ``async_step_user``:
 
-* the **global** branch — created by ``async_step_user`` when no entry exists
-  yet. Its unique id is the domain itself, a fixed installation-wide
-  identifier, so a second global instance is refused and a rename cannot orphan
-  it;
+* the **global** branch — ``async_step_default_settings``. Its unique id is the
+  domain itself, a fixed installation-wide identifier, so a second global
+  instance is refused and a rename cannot orphan it;
 * the **dedicated** branch — ``async_step_thermostat``, one entry per
   thermostat, selected through a climate entity selector filtered on the
-  thermostat integration.
+  thermostat integration. The selector is a UI hint only: the flow refuses a
+  thermostat the policy cannot drive (a thermostat over a switch or over a
+  valve) whatever way the target was submitted.
+
+The routing step is what makes the second branch reachable: the global entry is
+created automatically at setup (:func:`config_store.ensure_global_entry`), so a
+flow that could only create it would abort on every "Add integration" click and
+no dedicated entry could ever be added from the UI. While the global entry is
+missing, the step shows a menu offering both branches; once it exists the choice
+is gone and the thermostat form opens directly, so no click ever leads to an
+abort. The global step keeps its own refusal anyway, since a flow started
+before a change would otherwise slip through.
 
 Every form is built from :data:`const.CONFIG_FIELDS`, never from a hand-written
 list of keys, so the bounds, steps, units and order a user sees are exactly the
@@ -33,10 +43,11 @@ from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
-from . import config_store
+from . import config_store, registry
 from .const import (
     CONF_TARGET_ENTITY,
     CONF_TARGET_VTHERM,
+    CONF_THERMOSTAT_TYPE,
     CONFIG_FIELDS,
     DEFAULT_OPTIONS,
     DEDICATED_UNIQUE_ID_PREFIX,
@@ -44,6 +55,8 @@ from .const import (
     GLOBAL_ENTRY_TITLE,
     GLOBAL_ENTRY_UNIQUE_ID,
     KIND_BOOLEAN,
+    THERMOSTAT_TYPE_CLIMATE,
+    THERMOSTAT_TYPE_UNKNOWN,
     VT_DOMAIN,
 )
 
@@ -51,8 +64,18 @@ from .const import (
 #: thermostat integration.
 ERROR_NOT_A_THERMOSTAT = "not_a_thermostat"
 
+#: Error raised at the target field when the thermostat is of a type the policy
+#: cannot drive — a thermostat over a switch or over a valve.
+ERROR_UNSUPPORTED_THERMOSTAT_TYPE = "unsupported_thermostat_type"
+
 #: Error raised at the target field when the entity no longer exists.
 ERROR_INVALID_ENTITY = "invalid_entity"
+
+#: Menu option, and step id, of the installation-wide default settings.
+STEP_DEFAULT_SETTINGS = "default_settings"
+
+#: Menu option, and form step id, of a dedicated entry.
+STEP_THERMOSTAT = "thermostat"
 
 
 # ---------------------------------------------------------------------------
@@ -132,13 +155,40 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
         """Return whether another flow targets the same entry.
 
         Home Assistant calls this to merge flows started from different sources
-        for the same unique id.
+        for the same unique id. A flow still on its entry point has no unique id
+        yet; comparing two of those would report every pair as a match, so an
+        unassigned id never matches anything.
         """
-        return other_flow.unique_id == self.unique_id
+        return self.unique_id is not None and other_flow.unique_id == self.unique_id
 
-    # -- first install ------------------------------------------------------
+    # -- entry point --------------------------------------------------------
 
     async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Route to the branch that can succeed.
+
+        The global entry is created by setup itself
+        (:func:`config_store.ensure_global_entry`), so by the time the user
+        clicks "Add integration" the only action usually left is adding an
+        override for one thermostat. A menu is shown only while both branches are
+        genuinely available; afterwards a menu would be, at best, a single option
+        that only costs a click, and at worst the one-click abort this step
+        exists to remove.
+        """
+        # A routing step: its only input is the menu's choice, which Home
+        # Assistant consumes before re-entering the chosen step.
+        del user_input
+        if config_store.get_global_entry(self.hass) is None:
+            return self.async_show_menu(
+                step_id="user",
+                menu_options=[STEP_DEFAULT_SETTINGS, STEP_THERMOSTAT],
+            )
+        return await self.async_step_thermostat(None)
+
+    # -- global branch ------------------------------------------------------
+
+    async def async_step_default_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Create the global entry on first install; refuse on any later one.
@@ -173,8 +223,14 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
         The entry is seeded with the effective values in force for that
         thermostat: creating an override must not change behaviour before the
         user edits a value.
+
+        The submitted thermostat must be one the policy can drive. The selector
+        already narrows the list to climate entities of the thermostat
+        integration, but it is a UI hint: a service call can submit any entity,
+        so the type is checked here, against the thermostat's own config entry.
         """
         errors: dict[str, str] = {}
+        placeholders: dict[str, str] = {}
         if user_input is not None:
             entity_id = user_input.get(CONF_TARGET_ENTITY)
             registry_entry = (
@@ -182,11 +238,21 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
                 if isinstance(entity_id, str)
                 else None
             )
+            thermostat_type = (
+                registry.declared_type(self.hass, registry_entry.unique_id)
+                if registry_entry is not None and registry_entry.unique_id
+                else None
+            )
 
             if registry_entry is None or not registry_entry.unique_id:
                 errors[CONF_TARGET_ENTITY] = ERROR_INVALID_ENTITY
             elif not self._is_thermostat(registry_entry):
                 errors[CONF_TARGET_ENTITY] = ERROR_NOT_A_THERMOSTAT
+            elif thermostat_type != THERMOSTAT_TYPE_CLIMATE:
+                errors[CONF_TARGET_ENTITY] = ERROR_UNSUPPORTED_THERMOSTAT_TYPE
+                placeholders[CONF_THERMOSTAT_TYPE] = (
+                    thermostat_type or THERMOSTAT_TYPE_UNKNOWN
+                )
             elif (
                 config_store.get_dedicated_entry(self.hass, registry_entry.unique_id)
                 is not None
@@ -199,6 +265,7 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="thermostat",
             data_schema=build_target_schema(),
             errors=errors,
+            description_placeholders=placeholders,
         )
 
     async def _async_create_dedicated(

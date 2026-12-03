@@ -165,6 +165,17 @@ def thermostat_type(entry: ConfigEntry) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def declared_type(hass: HomeAssistant, vtherm_uid: str) -> str | None:
+    """Return the type a thermostat declares, or ``None`` when it states none.
+
+    The single way to go from a thermostat unique id to its declared type: both
+    the eligibility decision and the config flow's refusal read it here, so a
+    thermostat cannot be admitted by one surface and refused by the other.
+    """
+    entry = thermostat_entry(hass, vtherm_uid)
+    return thermostat_type(entry) if entry is not None else None
+
+
 def is_eligible(hass: HomeAssistant, vtherm_uid: str) -> bool:
     """Return whether a thermostat drives underlying ``climate`` entities.
 
@@ -174,10 +185,7 @@ def is_eligible(hass: HomeAssistant, vtherm_uid: str) -> bool:
     """
     if vtherm_uid in ineligible(hass):
         return False
-    entry = thermostat_entry(hass, vtherm_uid)
-    if entry is None:
-        return False
-    return thermostat_type(entry) == THERMOSTAT_TYPE_CLIMATE
+    return declared_type(hass, vtherm_uid) == THERMOSTAT_TYPE_CLIMATE
 
 
 def eligible_thermostats(hass: HomeAssistant) -> list[str]:
