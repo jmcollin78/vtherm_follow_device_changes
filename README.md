@@ -228,6 +228,13 @@ npm run build
 The output is **committed**: CI does not install Node, and a HACS installation
 needs no build step.
 
+The dashboard owns these elements and writes its props onto them with
+`Object.assign`, so an own property of the same name silently *replaces* a member
+of the card. A contribution must therefore never declare anything called `hass`,
+`narrow`, `values`, `errors`, `proposeChanges`, `draft`, `thermostatId` or
+`centralValues`. `test/config-card.test.ts` injects all of them to keep that
+guard honest.
+
 ## Licence
 
 MIT — see [LICENSE](LICENSE).

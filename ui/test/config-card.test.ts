@@ -109,6 +109,7 @@ interface Recorder {
 /** Mount a card answering from a scripted server. */
 async function mountCard(
     script: ServerScript = {},
+    inject?: (card: HTMLElement) => void,
 ): Promise<{ card: HTMLElement; hass: FakeHass; recorder: Recorder }> {
     const messages: Readonly<Record<string, unknown>>[] = [];
     let hanging = script.hangReads ?? 0;
@@ -143,6 +144,7 @@ async function mountCard(
     const card = document.createElement("vtherm-follow-device-changes-card");
     (card as HTMLElement & { hass?: unknown }).hass = hass;
     (card as HTMLElement & { thermostatId?: string }).thermostatId = THERMOSTAT;
+    inject?.(card);
     document.body.append(card);
     await settle(card);
     return { card, hass, recorder: { messages } };
@@ -449,6 +451,74 @@ describe("a value the drawing cannot use", () => {
         expect(shadowOf(card).textContent).toContain(en["config.incomplete"]);
         await setField(card, CONF_CANDIDATE_DELAY_SEC, 12);
         expect(card.getAttribute("data-dirty")).toBe("true");
+    });
+});
+
+describe("the props the dashboard injects", () => {
+    /**
+     * The dashboard writes its props onto the element as own properties
+     * (`Object.assign`), before the first render and again on every update. A
+     * property of the same name as a member of the card therefore does not
+     * merely win: it *replaces* that member, and the card throws on the next
+     * render. `values`, `errors`, `proposeChanges` and `draft` are all injected,
+     * so the card must not keep anything of its own under those names.
+     */
+    const INJECTED = {
+        narrow: false,
+        values: { ...VALUES },
+        errors: {},
+        proposeChanges: () => undefined,
+        draft: {
+            dirty: false,
+            saving: false,
+            messages: [],
+            save: () => undefined,
+            discard: () => undefined,
+        },
+        centralValues: {},
+        thermostatId: THERMOSTAT,
+    };
+
+    /** Mount a card and inject the props the dashboard would, as it would. */
+    async function mountInjected(): Promise<{
+        card: HTMLElement;
+        recorder: Recorder;
+    }> {
+        return mountCard({}, (card) => {
+            Object.assign(card, INJECTED);
+        });
+    }
+
+    it("still draws the fields once they are injected", async () => {
+        const { card } = await mountInjected();
+        expect(shadowOf(card).querySelectorAll("[data-field]")).toHaveLength(5);
+        // The drawing is the part of the render that reads the values, so its
+        // presence is what proves the injected `values` property did not
+        // replace a method of the card.
+        expect(shadowOf(card).querySelector(".scenario .diagram")).not.toBeNull();
+    });
+
+    it("still edits, saves and discards once they are injected", async () => {
+        const { card, recorder } = await mountInjected();
+
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 20);
+        expect(card.getAttribute("data-dirty")).toBe("true");
+
+        button(card, en["config.save"])?.click();
+        await settle(card);
+        expect(shadowOf(card).textContent).toContain(en["config.saved"]);
+        expect(recorder.messages.map((message) => message.type)).toContain(WS_SAVE_CONFIG);
+
+        await setField(card, CONF_CANDIDATE_DELAY_SEC, 22);
+        button(card, en["config.discard"])?.click();
+        await settle(card);
+        expect(card.getAttribute("data-dirty")).toBe("false");
+        expect(shadowOf(card).textContent).toContain(en["config.discarded"]);
+        // The injected props are left exactly as the dashboard wrote them.
+        expect((card as unknown as { draft: unknown }).draft).toBe(INJECTED.draft);
+        expect((card as unknown as { values: unknown }).values).toBe(
+            INJECTED.values,
+        );
     });
 });
 

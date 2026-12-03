@@ -59,6 +59,13 @@ interface Feedback {
 /**
  * The configuration card of one thermostat.
  *
+ * The names `hass`, `narrow`, `values`, `errors`, `proposeChanges`, `draft`,
+ * `thermostatId` and `centralValues` are reserved: the dashboard injects them
+ * as own properties of the element (`Object.assign`), which would shadow any
+ * member of the same name declared here. That is why this card keeps its own
+ * state under longer names — `edits`, `fieldErrors` — and reads its values
+ * through `currentValues()`.
+ *
  * @element vtherm-follow-device-changes-card
  */
 // Registered below through `defineElement`, so that evaluating the module twice
@@ -72,10 +79,13 @@ export class FollowConfigCard extends FollowElement {
     @state() private effective: ConfigPayload | undefined = undefined;
 
     /** The edits of the user, by config key. Absent means "not edited". */
-    @state() private draft: Record<string, unknown> = {};
+    // Not `draft`: the dashboard injects a `draft` property (its own draft
+    // controls) on this element.
+    @state() private edits: Record<string, unknown> = {};
 
     /** The error code of the faulty fields, by config key. */
-    @state() private errors: Readonly<Record<string, string>> = {};
+    // Not `errors`: the dashboard injects an `errors` property on this element.
+    @state() private fieldErrors: Readonly<Record<string, string>> = {};
 
     /** Whether a write is in flight. */
     @state() private saving = false;
@@ -127,7 +137,7 @@ export class FollowConfigCard extends FollowElement {
             </ha-card>`;
         }
 
-        const scenario = computeScenario(this.values());
+        const scenario = computeScenario(this.currentValues());
         return html`
             <ha-card>
                 <div class="card-content">
@@ -176,16 +186,16 @@ export class FollowConfigCard extends FollowElement {
     }
 
     /** The effective values, as the server reported them. */
-    private values(): Readonly<Record<string, unknown>> {
+    private currentValues(): Readonly<Record<string, unknown>> {
         const stored = this.effective?.values ?? {};
-        return { ...stored, ...this.draft };
+        return { ...stored, ...this.edits };
     }
 
     /** The fields the user actually edited, compared with the effective values. */
     private get changes(): Readonly<Record<string, unknown>> {
         const stored = this.effective?.values ?? {};
         const changes: Record<string, unknown> = {};
-        for (const [key, value] of Object.entries(this.draft)) {
+        for (const [key, value] of Object.entries(this.edits)) {
             if (value !== stored[key]) {
                 changes[key] = value;
             }
@@ -221,8 +231,8 @@ export class FollowConfigCard extends FollowElement {
     private field(field: FieldPayload): TemplateResult {
         const key = field.key;
         const label = this.fieldLabel(key);
-        const value = this.values()[key];
-        const error = this.errors[key];
+        const value = this.currentValues()[key];
+        const error = this.fieldErrors[key];
         const incomplete = value === undefined || value === "";
         const overLimit =
             key === "candidate_delay_sec" &&
@@ -319,11 +329,11 @@ export class FollowConfigCard extends FollowElement {
             // to: accepting the edit would offer a save that cannot happen.
             return;
         }
-        this.draft = { ...this.draft, [key]: value };
-        if (this.errors[key] !== undefined) {
-            const errors = { ...this.errors };
+        this.edits = { ...this.edits, [key]: value };
+        if (this.fieldErrors[key] !== undefined) {
+            const errors = { ...this.fieldErrors };
             delete errors[key];
-            this.errors = errors;
+            this.fieldErrors = errors;
         }
         this.feedback = undefined;
         this.requestUpdate();
@@ -331,8 +341,8 @@ export class FollowConfigCard extends FollowElement {
 
     /** Discard every edit, restoring the effective values. */
     private discard(): void {
-        this.draft = {};
-        this.errors = {};
+        this.edits = {};
+        this.fieldErrors = {};
         this.feedback = {
             kind: "info",
             text: this.t("config.discarded"),
@@ -352,14 +362,14 @@ export class FollowConfigCard extends FollowElement {
             const answer = await saveConfig(this.hass!, this.thermostatId, changes);
             if (answer.saved) {
                 this.effective = answer;
-                this.draft = {};
-                this.errors = {};
+                this.edits = {};
+                this.fieldErrors = {};
                 this.feedback = { kind: "success", text: this.t("config.saved") };
             } else {
                 // A refusal keeps the draft: nothing the user typed is lost, and
                 // the fault is shown next to the field the server named.
                 this.effective = answer;
-                this.errors = answer.errors;
+                this.fieldErrors = answer.errors;
                 this.feedback = { kind: "error", text: this.t("error.invalid_values") };
             }
         } catch (error) {
@@ -415,8 +425,8 @@ export class FollowConfigCard extends FollowElement {
     /** Drop everything that belongs to the previous thermostat. */
     private resetState(): void {
         this.effective = undefined;
-        this.draft = {};
-        this.errors = {};
+        this.edits = {};
+        this.fieldErrors = {};
         this.feedback = undefined;
         this.loadError = undefined;
         this.saving = false;
