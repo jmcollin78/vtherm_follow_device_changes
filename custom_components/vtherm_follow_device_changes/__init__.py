@@ -48,6 +48,7 @@ from .websocket import async_register_commands
 __all__ = [
     "DOMAIN",
     "CONFIG_SCHEMA",
+    "MANIFEST_VERSION",
     "async_setup",
     "async_setup_entry",
     "async_unload_entry",
@@ -103,8 +104,13 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _manifest_version() -> str:
+def _read_manifest_version() -> str:
     """Read the integration version from the shipped manifest.
+
+    Called once, at import time, and never from the event loop: reading a file is
+    a blocking operation, and Home Assistant reports a module-level import for
+    doing it inside a coroutine. The import of a custom component runs off the
+    loop precisely so that this kind of work belongs there.
 
     The version is part of the module URL, so the browser loads the new bundle
     after an update instead of a cached one. A missing or unreadable manifest
@@ -115,6 +121,10 @@ def _manifest_version() -> str:
         return str(json.loads(manifest.read_text(encoding="utf-8"))["version"])
     except (OSError, KeyError, ValueError):
         return "0"
+
+
+#: The version of the shipped manifest, read once when the module is imported.
+MANIFEST_VERSION: str = _read_manifest_version()
 
 
 async def _async_register_ui_plugin(hass: HomeAssistant) -> None:
@@ -155,7 +165,7 @@ async def _async_register_ui_plugin(hass: HomeAssistant) -> None:
         return
     api.register_ui_plugin(
         DOMAIN,
-        f"{STATIC_URL}/{UI_BUNDLE_NAME}?v={_manifest_version()}",
+        f"{STATIC_URL}/{UI_BUNDLE_NAME}?v={MANIFEST_VERSION}",
         DASHBOARD_VERSION,
     )
     data[DATA_UI_PLUGIN_REGISTERED] = True

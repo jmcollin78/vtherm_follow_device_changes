@@ -185,6 +185,18 @@ export function isVerdict(value: unknown): value is Verdict {
  */
 export const HOLD_LIMIT_SEC = 30;
 
+/**
+ * How long the card waits for a WebSocket call before it gives up.
+ *
+ * Nothing else bounds `hass.callWS` on a plugin card: the dashboard wraps only
+ * its own client, and the `hass` a card receives is a copy of a plain object. A
+ * command that never answers would therefore leave the card reading forever,
+ * with no way back to the error state a rejection would have produced. The
+ * bound is short enough to be a message rather than a hang, and long enough for
+ * a slow instance to answer.
+ */
+export const CONFIG_TIMEOUT_MS = 15_000;
+
 // ---------------------------------------------------------------------------
 // Scenario constants
 // ---------------------------------------------------------------------------

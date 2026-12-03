@@ -21,6 +21,7 @@ import {
     ATTR_WS_SCOPE,
     ATTR_WS_THERMOSTAT,
     ATTR_WS_VALUES,
+    CONFIG_TIMEOUT_MS,
     KIND_BOOLEAN,
     KIND_INTEGER,
     SCOPE_DEDICATED,
@@ -87,12 +88,58 @@ export interface ReadAnswer extends ConfigPayload {
     readonly fields: readonly FieldPayload[];
 }
 
+/**
+ * The stable code of a call that did not answer in time.
+ *
+ * It is shaped like a command error so the card reads it with `errorCodeOf` and
+ * shows it like any other refusal, instead of needing a second failure channel.
+ */
+const TIMEOUT_CODE = "timeout";
+
+/** The rejection value of a call that did not answer in time. */
+interface TimeoutError {
+    /** The code the card maps to a message. */
+    readonly code: string;
+}
+
+/** The timeout rejection, built per call so a stack trace points at it. */
+function timeoutError(): TimeoutError {
+    return { code: TIMEOUT_CODE };
+}
+
+/**
+ * Await a call, refusing after the bound.
+ *
+ * Nothing else bounds `hass.callWS` on a plugin card, and a command that never
+ * answers would leave the card waiting with nothing to show and no way to ask
+ * again. The timer is cleared on both outcomes, so a slow-but-successful answer
+ * is not turned into a failure after the fact.
+ *
+ * @param promise - The call to bound.
+ * @returns The value of the call, or a rejection carrying `TIMEOUT_CODE`.
+ */
+async function bounded<Result>(promise: Promise<Result>): Promise<Result> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expiry = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(timeoutError()), CONFIG_TIMEOUT_MS);
+    });
+    try {
+        return await Promise.race([promise, expiry]);
+    } finally {
+        if (timer !== undefined) {
+            clearTimeout(timer);
+        }
+    }
+}
+
 /** Read the effective configuration of a thermostat. */
 export async function readConfig(hass: Hass, thermostat: string): Promise<ReadAnswer> {
-    const answer = await hass.callWS<Record<string, unknown>>({
-        type: WS_GET_CONFIG,
-        [ATTR_WS_THERMOSTAT]: thermostat,
-    });
+    const answer = await bounded(
+        hass.callWS<Record<string, unknown>>({
+            type: WS_GET_CONFIG,
+            [ATTR_WS_THERMOSTAT]: thermostat,
+        }),
+    );
     return readAnswer(answer);
 }
 
@@ -109,11 +156,13 @@ export async function saveConfig(
     thermostat: string,
     values: Readonly<Record<string, unknown>>,
 ): Promise<SaveAnswer> {
-    const answer = await hass.callWS<Record<string, unknown>>({
-        type: WS_SAVE_CONFIG,
-        [ATTR_WS_THERMOSTAT]: thermostat,
-        [ATTR_WS_VALUES]: values,
-    });
+    const answer = await bounded(
+        hass.callWS<Record<string, unknown>>({
+            type: WS_SAVE_CONFIG,
+            [ATTR_WS_THERMOSTAT]: thermostat,
+            [ATTR_WS_VALUES]: values,
+        }),
+    );
     const payload = readAnswer(answer);
     const saved = answer[ATTR_WS_SAVED];
     const errors = stringMapOf(answer[ATTR_WS_ERRORS]);

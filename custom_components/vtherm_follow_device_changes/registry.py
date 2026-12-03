@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.climate.const import DOMAIN as CLIMATE_DOMAIN
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -552,8 +552,17 @@ def schedule_adoption_retry(
     record: dict[str, Any] = {"attempts": attempts, "cancel": lambda: None}
     retries[vtherm_uid] = record
 
+    @callback
     def _retry(_now: Any) -> None:
-        """Run one attempt, then reschedule or give up."""
+        """Run one attempt, then reschedule or give up.
+
+        Marked with ``@callback`` because it must run on the event loop: it reads
+        and writes the entity registry, and it may re-arm a timer through
+        :func:`async_call_later`, which passes the loop's own ``call_at``. Without
+        the mark Home Assistant hands a plain function to an executor thread, and
+        the timer re-arming then raises ``RuntimeError: Non-thread-safe operation
+        invoked on an event loop other than the current one``.
+        """
         retries.pop(vtherm_uid, None)
         done = attempts + 1
         try:

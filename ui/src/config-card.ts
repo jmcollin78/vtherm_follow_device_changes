@@ -40,7 +40,7 @@ import {
 } from "./config-api.js";
 import { selectorFor } from "./fields.js";
 import { formatNumber } from "./format.js";
-import { HOLD_LIMIT_SEC, isScope, type Scope } from "./keys.js";
+import { CONFIG_TIMEOUT_MS, HOLD_LIMIT_SEC, isScope, type Scope } from "./keys.js";
 import { computeScenario } from "./scenario.js";
 import { scenarioDiagram } from "./scenario-diagram.js";
 import type { MessageKey } from "./translations.js";
@@ -118,6 +118,11 @@ export class FollowConfigCard extends FollowElement {
                 <div class="card-content">
                     <h3 class="title">${this.t("contribution.card.title")}</h3>
                     <p class="error">${this.loadError ?? this.t("error.unknown")}</p>
+                    <div class="card-actions">
+                        <button class="primary" @click=${this.retry}>
+                            ${this.t("config.retry")}
+                        </button>
+                    </div>
                 </div>
             </ha-card>`;
         }
@@ -280,6 +285,7 @@ export class FollowConfigCard extends FollowElement {
             "out_of_range",
             "invalid_values",
             "no_config_entry",
+            "timeout",
         ];
         return known.includes(code)
             ? this.t(`error.${code}` as MessageKey)
@@ -367,18 +373,28 @@ export class FollowConfigCard extends FollowElement {
         }
     }
 
-    /** Read the effective configuration. */
+    /**
+     * Read the effective configuration.
+     *
+     * The read is bounded here rather than left to the dashboard: a card
+     * receives a copy of a plain `hass` object, so the `withTimeout` the shell
+     * applies to its own client does not cover this call. An answer that never
+     * comes would otherwise leave the card reading forever, whereas a refused or
+     * expired one lands in the error state with a way out.
+     *
+     * Everything that can go wrong happens inside the `try`, including the guard
+     * on an empty identifier, so `loaded` is set once, in `finally`, and no path
+     * can leave the card stuck on the loading message.
+     */
     private async load(): Promise<void> {
         this.loaded = false;
         this.loadError = undefined;
-        if (this.thermostatId === "" || this.hass === undefined) {
-            this.loaded = true;
-            this.loadError = this.t("error.unknown");
-            return;
-        }
         try {
-            const answer = await readConfig(this.hass, this.thermostatId);
-            this.effective = answer;
+            if (this.thermostatId === "" || this.hass === undefined) {
+                this.loadError = this.t("error.unknown");
+                return;
+            }
+            this.effective = await readConfig(this.hass, this.thermostatId);
         } catch (error) {
             const code = errorCodeOf(error);
             this.loadError =
@@ -386,6 +402,14 @@ export class FollowConfigCard extends FollowElement {
         } finally {
             this.loaded = true;
         }
+    }
+
+    /** Read the configuration again, after a failure. */
+    private retry(): void {
+        if (this.thermostatId === "" || this.hass === undefined) {
+            return;
+        }
+        void this.load();
     }
 
     /** Drop everything that belongs to the previous thermostat. */

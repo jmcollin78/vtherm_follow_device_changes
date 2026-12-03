@@ -9,7 +9,7 @@
  * own declaration rather than by the order of its children.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFakeHass } from "@vtherm/dashboard-sdk/testing";
 import type { FakeHass } from "@vtherm/dashboard-sdk/testing";
 
@@ -25,6 +25,7 @@ import {
     CONF_MAX_INDUCED_COMMANDS,
     CONF_OFF_SETTLE_DELAY_SEC,
     CONF_RESTART_CANDIDATE_ON_DUPLICATE,
+    CONFIG_TIMEOUT_MS,
     KIND_BOOLEAN,
     KIND_INTEGER,
     SCOPE_DEDICATED,
@@ -90,6 +91,13 @@ function readAnswer(values: Readonly<Record<string, unknown>> = VALUES) {
 interface ServerScript {
     readonly read?: Readonly<Record<string, unknown>>;
     readonly readError?: string;
+    /**
+     * How many reads never answer at all.
+     *
+     * A command that hangs is the failure the card must survive on its own: no
+     * exception arrives, so only the card's own bound can end the wait.
+     */
+    readonly hangReads?: number;
     readonly save?: (values: Readonly<Record<string, unknown>>) => unknown;
 }
 
@@ -103,11 +111,16 @@ async function mountCard(
     script: ServerScript = {},
 ): Promise<{ card: HTMLElement; hass: FakeHass; recorder: Recorder }> {
     const messages: Readonly<Record<string, unknown>>[] = [];
+    let hanging = script.hangReads ?? 0;
     const hass = createFakeHass({ language: "en" });
     hass.setState(THERMOSTAT, "heat", {});
     hass.setWebSocketHandler((message) => {
         messages.push(message);
         if (message.type === WS_GET_CONFIG) {
+            if (hanging > 0) {
+                hanging -= 1;
+                return new Promise<never>(() => {});
+            }
             if (script.readError !== undefined) {
                 return Promise.reject({ code: script.readError });
             }
@@ -194,6 +207,47 @@ describe("loading", () => {
     it("says so when the server refused the read", async () => {
         const { card } = await mountCard({ readError: "no_config_entry" });
         expect(shadowOf(card).textContent).toContain(en["error.no_config_entry"]);
+    });
+
+    it("stops reading when the server never answers", async () => {
+        vi.useFakeTimers();
+        try {
+            const { card } = await mountCard({ hangReads: 1 });
+
+            // The bound is the only thing that can end the wait: no answer, no
+            // exception, so a card without one would read forever.
+            await vi.advanceTimersByTimeAsync(CONFIG_TIMEOUT_MS + 1);
+            await settle(card);
+
+            expect(shadowOf(card).textContent).not.toContain(en["config.loading"]);
+            expect(shadowOf(card).textContent).toContain(en["error.timeout"]);
+            expect(button(card, en["config.retry"])).toBeDefined();
+            card.remove();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("reads again when the retry button is pressed", async () => {
+        vi.useFakeTimers();
+        try {
+            const { card, recorder } = await mountCard({ hangReads: 1 });
+            await vi.advanceTimersByTimeAsync(CONFIG_TIMEOUT_MS + 1);
+            await settle(card);
+            const retry = button(card, en["config.retry"]);
+            if (retry === undefined) {
+                throw new Error("The card offers no way to read again");
+            }
+
+            retry.click();
+            await settle(card);
+
+            expect(recorder.messages).toHaveLength(2);
+            expect(shadowOf(card).querySelectorAll("[data-field]")).toHaveLength(5);
+            card.remove();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
 

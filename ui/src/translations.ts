@@ -49,12 +49,13 @@ export const en = {
     "config.dirty": "Unsaved changes.",
     "config.saved": "Values saved.",
     "config.reset_draft": "Restore the effective values",
+    "config.retry": "Try again",
 
     // -- Field labels -------------------------------------------------------
     "field.candidate_delay_sec": "Debounce before adoption",
     "field.off_settle_delay_sec": "Window after an OFF command",
     "field.max_induced_commands": "Maximum induced commands",
-    "field.ambiguity_step_ratio": "Ambiguity tolerance",
+    "field.ambiguity_step_ratio": "Ambiguity threshold (in steps)",
     "field.restart_candidate_on_duplicate": "Restart the delay on a repeat",
 
     // -- Field helpers ------------------------------------------------------
@@ -65,7 +66,7 @@ export const en = {
     "field.max_induced_commands.helper":
         "How many commands the policy may send to the thermostat between two user commands.",
     "field.ambiguity_step_ratio.helper":
-        "A report within this many equipment steps of the last sent value is treated as a rounding artefact.",
+        "The reported setpoint is compared with the last setpoint sent. If the gap stays within this many equipment steps, the report is a rounding artefact and is ignored. 0 disables the check; 1 ignores a one-step report.",
     "field.restart_candidate_on_duplicate.helper":
         "When on, a repeated identical report restarts the debounce instead of leaving it alone.",
 
@@ -103,6 +104,7 @@ export const en = {
     "error.out_of_range": "This value is outside the allowed range.",
     "error.invalid_values": "Some values were refused.",
     "error.no_config_entry": "No configuration entry owns the settings of this thermostat.",
+    "error.timeout": "The integration did not answer in time.",
 } as const;
 
 export const fr = {
@@ -139,11 +141,12 @@ export const fr = {
     "config.dirty": "Modifications non enregistrées.",
     "config.saved": "Valeurs enregistrées.",
     "config.reset_draft": "Rétablir les valeurs effectives",
+    "config.retry": "Réessayer",
 
     "field.candidate_delay_sec": "Délai avant adoption",
     "field.off_settle_delay_sec": "Fenêtre après une commande d'arrêt",
     "field.max_induced_commands": "Nombre maximum de commandes induites",
-    "field.ambiguity_step_ratio": "Tolérance d'ambiguïté",
+    "field.ambiguity_step_ratio": "Seuil d'ambiguïté (en pas)",
     "field.restart_candidate_on_duplicate": "Relancer le délai sur un doublon",
 
     "field.candidate_delay_sec.helper":
@@ -153,7 +156,7 @@ export const fr = {
     "field.max_induced_commands.helper":
         "Combien de commandes la politique peut envoyer au thermostat entre deux commandes utilisateur.",
     "field.ambiguity_step_ratio.helper":
-        "Un rapport à moins de ce nombre de pas de la dernière valeur envoyée est traité comme un artefact d'arrondi.",
+        "La consigne rapportée est comparée à la dernière consigne envoyée. Si l'écart reste dans cette limite de pas de l'équipement, le rapport est un artefact d'arrondi et il est ignoré. 0 désactive le contrôle ; 1 ignore un rapport à un pas près.",
     "field.restart_candidate_on_duplicate.helper":
         "Activé, un rapport identique répété relance le délai au lieu de le laisser tel quel.",
 
@@ -189,6 +192,7 @@ export const fr = {
     "error.invalid_values": "Certaines valeurs ont été refusées.",
     "error.no_config_entry":
         "Aucune entrée de configuration ne porte les réglages de ce thermostat.",
+    "error.timeout": "L'intégration n'a pas répondu à temps.",
 } satisfies CompleteCatalog<typeof en>;
 
 export const translations = defineTranslations(en, { fr });
