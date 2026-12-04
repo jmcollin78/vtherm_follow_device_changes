@@ -199,6 +199,13 @@ delay` evaluated lazily at admission). It would make the reset observable only w
 happens to arrive, would leave an exhausted budget spent throughout an idle night, and would not
 be testable on the fake clock the other rules use.
 
+Because the budget is published (see 10a), every path that changes its counters without taking
+a decision must also ask for a state refresh, or the widget keeps showing the previous counter
+until the next verdict. There are three such paths: the inactivity reset above, the gesture
+rearm, and a configuration change that alters the maximum. Each nudges the same coalesced
+refresh the verdict path uses, so a reset is visible in the dashboard at once instead of on the
+next decision.
+
 ### 5. Debounce as an `asyncio` timer plus a preset-expiration hold
 
 The candidate is applied by a scheduled callback after `candidate_delay_sec`. A repeated
@@ -340,6 +347,33 @@ looks for the core block simply finds nothing — the correct post-removal behav
 The trace is a `deque` of bounded length on the manager, serialized on demand into the attribute.
 Serializing on read (rather than maintaining a dict) keeps the write path synchronous and cheap,
 which matters because it runs inside a 10 s-budget hook.
+
+### 10a. The budget is published next to the trace
+
+The budget is the other thing a user needs in order to read the trace: an entry saying the value
+was not followed because of the budget means nothing without the count that produced it, and a
+budget that silently runs out looks like the feature has stopped working. So `BudgetState` is
+published too, under a second key of the plugin, present and absent exactly like the trace.
+
+It is serialized as the four raw facts — consumed, maximum, exhausted, reason — and not as a
+remainder. The core tolerates a bounded overshoot: an accepted demand can push the count past the
+maximum, so a remainder computed with a subtraction can go negative, and any client that displays
+it would show nonsense. Withholding the remainder makes the negative value unrepresentable rather
+than merely unrendered, so every present and future client is safe by construction. `exhausted` is
+computed on the manager, where `max_induced_commands = 0` already means "feature disabled,
+budget spent", so the client never has to re-derive that rule and never renders 0/0 as available.
+
+The client's display is therefore the consumed count against the maximum, plus an exhausted
+marker driven by the published flag. Nothing is computed that Python did not state.
+
+Cost: one more synchronous dict built in the same attribute callback, and one more reason to keep
+that callback contained. Both are negligible next to the trace serialization it already does.
+
+Rejected alternative: a single combined attribute carrying the trace and the budget. It would
+couple two independent lifetimes — the trace survives a budget reset, the budget changes on paths
+that record no entry — and would force every trace reader to ignore a section it does not need.
+Rejected too: publishing the remainder instead of the flag. It moves a domain rule into the
+client, and the overshoot makes the value ambiguous exactly where it matters most.
 
 ### 11. The diagram is a pure function of the draft
 

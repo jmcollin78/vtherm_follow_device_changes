@@ -196,11 +196,19 @@ belongs to the installation rather than to a thermostat: it reads and writes the
 values specific to one thermostat. When no entry exists yet it is read-only, since
 there would be nothing to write to.
 
-The **widget** shows the recent verdicts of the thermostat. It is visible only
-while the switch is on, and displays an explicit empty state when nothing has been
-decided yet: an absent attribute means *the policy is off*, an empty one means *it
-is on and has decided nothing*, and the widget never shows a zero it did not
-observe.
+The **widget** shows the recent verdicts of the thermostat and, above them, the
+state of its induced-command budget. It is visible only while the switch is on,
+and displays an explicit empty state when nothing has been decided yet: an absent
+attribute means *the policy is off*, an empty one means *it is on and has decided
+nothing*, and the widget never shows a zero it did not observe.
+
+The budget line reads the consumed count against the maximum — `Budget 3 / 10` —
+and marks it exhausted once the count reaches the maximum. It deliberately shows
+the two published counts and never a remainder: the policy admits a demand already
+in flight when the ceiling is reached, so the count can pass the maximum and a
+subtracted remainder could be negative. A thermostat whose state carries no budget
+shows a missing value, not a zero — "nothing published" and "nothing spent" are two
+different facts.
 
 ## Accepted limitations
 

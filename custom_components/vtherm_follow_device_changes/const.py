@@ -469,6 +469,21 @@ DEFAULT_OPTIONS: dict[str, object] = {
 #: core and disappears with it.
 ATTR_DECISION_TRACE = f"{DOMAIN}_trace"
 
+#: Attribute key the induced-command budget is published under. It is **this
+#: integration's own key**, and the second — and last — key the plugin ever
+#: writes into the thermostat attributes.
+#:
+#: It is distinct from :data:`ATTR_DECISION_TRACE` because the two have
+#: independent lifetimes: the trace survives a budget reset, and the budget
+#: changes on paths that record no decision. A single combined key would force
+#: every reader of one to ignore the other.
+#:
+#: The value published under it carries the raw facts only — consumed, maximum,
+#: exhausted, reason — and **never a remainder**: an accepted demand can push
+#: ``consumed`` past ``maximum``, so a remainder could be negative and no display
+#: should ever be able to show that.
+ATTR_BUDGET = f"{DOMAIN}_budget"
+
 #: Attribute key of the removed core diagnostics block. The plugin **must never
 #: write it**: the core owns that name for as long as it exists, and a dashboard
 #: still looking for it must find nothing once the core no longer publishes it —

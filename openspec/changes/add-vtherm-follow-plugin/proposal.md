@@ -83,6 +83,13 @@ The reset only ever restores the budget: it does not discard a pending decision,
 triggered by the user's own commands, and a delay of 0 restores the core's behaviour — the
 budget is then only restored by a user gesture.
 
+**The budget is visible where it is spent.** An entry refused because of the budget, or a feature
+that stops following after a while, is only diagnosable if the count is shown, so the budget is
+published next to the trace as its own thermostat attribute and the overview widget displays the
+consumed count against the maximum, marking it exhausted when it is spent. The published state
+carries the raw counts and an exhausted flag, never a remainder: the policy tolerates a bounded
+overshoot, so a remainder could go negative and no display should ever be able to show that.
+
 **New per-thermostat switch**, created for every `thermostat_over_climate` as soon as the
 integration is set up, attached to the VTherm device, off by default, restoring its state.
 It is hosted by the thermostat's own dedicated entry while that entry is loaded, otherwise by
@@ -131,7 +138,8 @@ contributions; changing any `vtherm_api` contract.
   induced-command budget and its inactivity reset, intention rearming and timed-preset
   coordination.
 - `follow-observability`: the bounded decision trace, its publication as a thermostat
-  attribute, and the widget that shows real verdicts in the dashboard.
+  attribute, the publication of the induced-command budget next to it, and the widget that
+  shows real verdicts and the budget in the dashboard.
 - `follow-config-card`: the configuration card contributed to the dashboard — to a thermostat's
   configuration and to the central configuration, with three settings per row, save and discard
   actions aligned to the right — and the fixed pedagogical scenario drawn at its bottom from the

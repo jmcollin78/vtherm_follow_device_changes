@@ -561,6 +561,13 @@ def _install_homeassistant_stubs() -> None:
             self.data = data or {}
 
     def callback(func: Callable) -> Callable:
+        """Mark ``func`` as safe to run on the event loop.
+
+        Home Assistant's own ``callback`` sets this marker and returns the function
+        unchanged, so the stub does the same: a test can then assert that a
+        callback handed to a Home Assistant API carries it.
+        """
+        setattr(func, "_hass_callback", True)
         return func
 
     core_module = _module(

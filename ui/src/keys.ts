@@ -24,6 +24,23 @@ export const VTHERM_DOMAIN = "versatile_thermostat";
  */
 export const TRACE_ATTRIBUTE = `${PLUGIN_ID}_trace`;
 
+/**
+ * The attribute key the policy publishes its budget under.
+ *
+ * It mirrors `const.ATTR_BUDGET`. Like the trace it is published **only while the
+ * switch is on**, and it is a *second* key rather than a section of the trace
+ * because the two have independent lifetimes: the trace survives a budget reset,
+ * and the budget changes on paths that record no decision.
+ *
+ * The value carries the raw facts — `consumed`, `maximum`, `exhausted`, `reason`
+ * — and never a remainder: the policy tolerates a bounded overshoot, so a
+ * subtracted remainder could be negative. Nothing in the UI recomputes one.
+ *
+ * The presence of this attribute is **not** a second visibility signal: the
+ * widget is shown or hidden on the trace alone.
+ */
+export const BUDGET_ATTRIBUTE = `${PLUGIN_ID}_budget`;
+
 /** The only thermostat type the policy supports. */
 export const THERMOSTAT_TYPE_OVER_CLIMATE = "over_climate";
 

@@ -31,13 +31,18 @@ from test_policy import _build_manager, _observation
 
 from custom_components.vtherm_follow_device_changes import const
 from custom_components.vtherm_follow_device_changes.const import (
+    ATTR_BUDGET,
     ATTR_DECISION_TRACE,
+    CONF_MAX_INDUCED_COMMANDS,
     CORE_TRACKING_ATTRIBUTE_KEY,
     TRACE_MAX_ENTRIES,
     VERDICT_APPLIED,
     VERDICT_ECHO,
     VERDICT_OUT_OF_BOUNDS,
     VERDICTS,
+)
+from custom_components.vtherm_follow_device_changes.manager import (
+    BUDGET_REASON_AVAILABLE,
 )
 from custom_components.vtherm_follow_device_changes.trace import (
     KEY_AT,
@@ -47,6 +52,12 @@ from custom_components.vtherm_follow_device_changes.trace import (
     KEY_VERDICT,
     DecisionTrace,
     is_verdict,
+)
+
+from vtherm_api import (
+    ExternalCommandInfo,
+    ExternalCommandKind,
+    ExternalCommandSource,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -350,6 +361,136 @@ async def test_a_failing_refresh_does_not_break_the_observation(hass: Any) -> No
     await hass.async_drain()
 
     assert [entry.verdict for entry in manager.trace] == [VERDICT_ECHO]
+
+
+# ---------------------------------------------------------------------------
+# 13.1 / 13.2 — the budget is published next to the trace
+# ---------------------------------------------------------------------------
+
+
+async def test_the_budget_is_published_while_the_policy_is_enabled(hass: Any) -> None:
+    """The budget attribute is present, under its own key, carrying the counts."""
+    manager, _ = _policy_with_trace(hass)
+    manager._budget.maximum = 10  # pylint: disable=protected-access
+    manager._budget.consumed = 3  # pylint: disable=protected-access
+    manager._budget.reason = BUDGET_REASON_AVAILABLE  # pylint: disable=protected-access
+
+    attributes: dict[str, Any] = {}
+    manager.add_custom_attributes(attributes)
+
+    assert ATTR_BUDGET in attributes
+    assert ATTR_BUDGET != ATTR_DECISION_TRACE
+    published = attributes[ATTR_BUDGET]
+    assert published["consumed"] == 3
+    assert published["maximum"] == 10
+    assert published["exhausted"] is False
+    assert published["reason"] == BUDGET_REASON_AVAILABLE
+    assert "remaining" not in published, "a remainder could be negative"
+
+
+async def test_nothing_is_published_while_the_policy_is_disabled(hass: Any) -> None:
+    """A switch that is off publishes neither the trace nor the budget."""
+    manager, _ = _policy_with_trace(hass)
+    manager._gate_entity().is_on = False  # pylint: disable=protected-access
+
+    attributes: dict[str, Any] = {"existing": "kept"}
+    manager.add_custom_attributes(attributes)
+
+    assert ATTR_BUDGET not in attributes
+
+
+def test_the_published_budget_owns_its_key() -> None:
+    """The budget key belongs to this integration, not to the thermostat."""
+    assert ATTR_BUDGET.startswith(const.DOMAIN)
+    assert ATTR_BUDGET != CORE_TRACKING_ATTRIBUTE_KEY
+
+
+async def test_a_zero_maximum_is_published_as_exhausted(hass: Any) -> None:
+    """A disabled budget is a spent budget, not a missing one."""
+    manager, _ = _policy_with_trace(hass)
+    manager._budget.maximum = 0  # pylint: disable=protected-access
+
+    attributes: dict[str, Any] = {}
+    manager.add_custom_attributes(attributes)
+
+    assert attributes[ATTR_BUDGET]["maximum"] == 0
+    assert attributes[ATTR_BUDGET]["exhausted"] is True
+
+
+async def test_an_overshoot_publishes_no_negative_quantity(hass: Any) -> None:
+    """The accepted overshoot must not be published as a negative remainder."""
+    manager, _ = _policy_with_trace(hass)
+    manager._budget.maximum = 2  # pylint: disable=protected-access
+    manager._budget.consumed = 5  # pylint: disable=protected-access
+
+    attributes: dict[str, Any] = {}
+    manager.add_custom_attributes(attributes)
+
+    published = attributes[ATTR_BUDGET]
+    assert published["consumed"] == 5
+    assert published["maximum"] == 2
+    assert published["exhausted"] is True
+    assert all(
+        isinstance(value, (int, bool, str))
+        and not (isinstance(value, int) and value < 0)
+        for value in published.values()
+    ), published
+
+
+async def test_the_inactivity_reset_republishes_the_budget(hass: Any) -> None:
+    """The reset changes no decision, so it must nudge a republish itself."""
+    manager, thermostat = _policy_with_trace(hass)
+    manager._budget.maximum = 5  # pylint: disable=protected-access
+    manager._budget.consumed = 4  # pylint: disable=protected-access
+    await hass.async_drain()
+    before = thermostat.state_refresh_requests
+
+    manager._restore_budget_on_inactivity()  # pylint: disable=protected-access
+    await hass.async_drain()
+
+    assert manager.budget.consumed == 0
+    assert thermostat.state_refresh_requests == before + 1
+
+
+async def test_the_rearm_republishes_the_budget(hass: Any) -> None:
+    """A gesture restores the budget without recording an entry of its own."""
+    manager, thermostat = _policy_with_trace(hass)
+    manager._budget.maximum = 1  # pylint: disable=protected-access
+    manager._budget.consumed = 1  # pylint: disable=protected-access
+    await hass.async_drain()
+    before = thermostat.state_refresh_requests
+
+    await manager.async_on_external_command(
+        ExternalCommandInfo(
+            kind=ExternalCommandKind.TEMPERATURE,
+            source=ExternalCommandSource.USER,
+            origin=None,
+            intention_revision=2,
+            monotonic=0.0,
+        )
+    )
+    await hass.async_drain()
+
+    assert manager.budget.consumed == 0
+    assert thermostat.state_refresh_requests >= before + 1
+
+
+async def test_the_trace_is_untouched_by_a_budget_reset(hass: Any) -> None:
+    """The two attributes have independent lifetimes."""
+    manager, _ = _policy_with_trace(hass)
+    manager._budget.maximum = 5  # pylint: disable=protected-access
+    await manager.async_on_underlying_observed(
+        _observation(new_value=21.0, last_sent=21.0)
+    )
+    manager._budget.consumed = 3  # pylint: disable=protected-access
+
+    manager._restore_budget_on_inactivity()  # pylint: disable=protected-access
+
+    attributes: dict[str, Any] = {}
+    manager.add_custom_attributes(attributes)
+    assert attributes[ATTR_BUDGET]["consumed"] == 0
+    assert len(attributes[ATTR_DECISION_TRACE]) == 1
+    assert attributes[ATTR_DECISION_TRACE][0][KEY_VERDICT] == VERDICT_ECHO
 
 
 # ---------------------------------------------------------------------------

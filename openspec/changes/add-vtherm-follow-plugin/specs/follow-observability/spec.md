@@ -3,8 +3,9 @@
 ## Purpose
 
 Records, for a bounded recent period, what the policy decided for every change it saw, and
-shows those real verdicts on the thermostat overview so that a user can tell why a value
-reported by the equipment was or was not followed.
+shows those real verdicts and the state of the induced-command budget on the thermostat
+overview so that a user can tell why a value reported by the equipment was or was not
+followed, and how much of its loop protection is left.
 
 ## ADDED Requirements
 
@@ -76,11 +77,59 @@ when the policy is disabled or removed.
 - **THEN** it is carried under a key of this integration
 - **AND** it does not reuse or emulate a key of the thermostat integration
 
+### Requirement: Budget published alongside the trace
+
+The induced-command budget state SHALL be readable from the thermostat state under its own
+attribute key of this integration. It SHALL expose the consumed count, the maximum, whether
+the budget is exhausted and the current reason, and SHALL NOT expose a precomputed remainder.
+
+#### Scenario: Budget carries the counts and the reason
+
+- **WHEN** the budget state is published
+- **THEN** it carries the consumed count, the maximum, the exhausted flag and the reason
+- **AND** it carries no precomputed remainder
+- **AND** no display can derive a negative quantity from an accepted overshoot
+
+#### Scenario: Budget present while the policy is enabled
+
+- **GIVEN** a thermostat whose switch is on
+- **WHEN** its state is read
+- **THEN** the budget state is available under an attribute key owned by this integration
+- **AND** that key is distinct from the key carrying the trace
+
+#### Scenario: Budget absent while the policy is disabled
+
+- **GIVEN** a thermostat whose switch is off
+- **WHEN** its state is read
+- **THEN** no budget state of this integration is published
+
+#### Scenario: Budget with a zero maximum is exhausted, not missing
+
+- **GIVEN** a thermostat whose configured maximum is zero
+- **WHEN** its state is read
+- **THEN** the published budget reports an exhausted state
+- **AND** it is not reported as an absent or unknown value
+
+#### Scenario: Restoring the budget republishes it
+
+- **GIVEN** a published budget reporting a consumed count greater than zero
+- **WHEN** the budget is restored to its full allowance without any new decision being taken
+- **THEN** the published budget reports the restored count
+- **AND** the trace is left unchanged by that restore
+
+#### Scenario: Rearming the budget republishes it
+
+- **GIVEN** an exhausted published budget
+- **WHEN** the budget is rearmed on an external command
+- **THEN** the published budget reports the rearmed state and its reason
+- **AND** no decision entry is recorded for the rearm alone
+
 ### Requirement: Overview widget shows real verdicts
 
 The integration SHALL contribute a widget on the thermostat overview showing the recent
-decisions of that thermostat, visible only for a thermostat where the policy is enabled, and
-SHALL show a missing value explicitly rather than an invented one.
+decisions of that thermostat and the state of its induced-command budget, visible only for a
+thermostat where the policy is enabled, and SHALL show a missing value explicitly rather than
+an invented one.
 
 #### Scenario: Widget visible when the policy is enabled
 
@@ -101,6 +150,27 @@ SHALL show a missing value explicitly rather than an invented one.
 - **THEN** it displays an explicit empty state
 - **AND** it does not display a zero or a fabricated value
 
+#### Scenario: Widget shows the consumed budget against its maximum
+
+- **GIVEN** a thermostat with a published budget
+- **WHEN** the widget is shown
+- **THEN** it displays the consumed count against the maximum
+- **AND** it marks the budget as exhausted once the consumed count reaches the maximum
+
+#### Scenario: Widget never shows a negative remainder
+
+- **GIVEN** a published budget whose consumed count exceeds its maximum
+- **WHEN** the widget is shown
+- **THEN** the display remains a consumed count against a maximum
+- **AND** no negative quantity is displayed
+
+#### Scenario: Budget missing is shown as missing
+
+- **GIVEN** a thermostat whose state carries no published budget
+- **WHEN** the widget is shown
+- **THEN** it displays a missing value explicitly
+- **AND** it does not display a zero budget
+
 #### Scenario: Dashboard entry identifier resolves to the thermostat state
 
 - **GIVEN** the dashboard provides the VTherm config-entry ID, not its climate entity ID
@@ -111,7 +181,7 @@ SHALL show a missing value explicitly rather than an invented one.
 #### Scenario: Trace and language refresh without remounting
 
 - **GIVEN** the widget is mounted in the dashboard's own widget frame
-- **WHEN** the trace or the interface language changes
+- **WHEN** the trace, the published budget or the interface language changes
 - **THEN** the widget updates without reloading the overview
 - **AND** the widget does not add a second card frame
 

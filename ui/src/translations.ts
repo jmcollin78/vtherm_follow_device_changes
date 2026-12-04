@@ -28,6 +28,8 @@ export const en = {
     "widget.column.equipment": "Equipment",
     "widget.none": "—",
     "widget.more": "{count} earlier decisions",
+    "widget.budget": "Budget",
+    "widget.budget.exhausted": "exhausted",
 
     // -- Configuration card -------------------------------------------------
     "config.title": "Follow device changes",
@@ -134,6 +136,8 @@ export const fr = {
     "widget.column.equipment": "Équipement",
     "widget.none": "—",
     "widget.more": "{count} décisions plus anciennes",
+    "widget.budget": "Budget",
+    "widget.budget.exhausted": "épuisé",
 
     "config.title": "Suivi des changements d'équipement",
     "config.intro":

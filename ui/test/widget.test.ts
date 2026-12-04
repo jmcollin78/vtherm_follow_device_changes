@@ -13,7 +13,7 @@ import { createFakeHost } from "@vtherm/dashboard-sdk/testing";
 import type { PlacedEntry, ThermostatVisibilityContext } from "@vtherm/dashboard-sdk";
 
 import { en, fr } from "../src/translations.js";
-import { PLUGIN_ID, TRACE_ATTRIBUTE } from "../src/keys.js";
+import { BUDGET_ATTRIBUTE, PLUGIN_ID, TRACE_ATTRIBUTE } from "../src/keys.js";
 import "../src/widget.js";
 
 const THERMOSTAT = "climate.living_room";
@@ -21,7 +21,11 @@ const ENTRY_ID = "vt-entry-living-room";
 
 function registerThermostat(host: ReturnType<typeof createFakeHost>) {
     host.hass.setDevice({ id: "vt-device", identifiers: [["versatile_thermostat", ENTRY_ID]] });
-    host.hass.setEntity({ entity_id: THERMOSTAT, device_id: "vt-device", platform: "versatile_thermostat" });
+    host.hass.setEntity({
+        entity_id: THERMOSTAT,
+        device_id: "vt-device",
+        platform: "versatile_thermostat",
+    });
 }
 
 /** A decision as the integration serializes it. */
@@ -202,6 +206,97 @@ describe("the decisions shown", () => {
             [TRACE_ATTRIBUTE]: [entry("2024-01-01T10:00:00+00:00", "applied", null)],
         });
         expect(element.shadowRoot?.textContent).toContain("—");
+    });
+});
+
+describe("the budget", () => {
+    /** A budget as the integration publishes it. */
+    function budget(consumed: number, maximum: number, exhausted = consumed >= maximum) {
+        return {
+            consumed,
+            maximum,
+            exhausted,
+            reason: "available",
+        };
+    }
+
+    it("shows the consumed count against the maximum", async () => {
+        const element = await renderWidget({
+            [TRACE_ATTRIBUTE]: [],
+            [BUDGET_ATTRIBUTE]: budget(3, 10),
+        });
+        const line = element.shadowRoot?.querySelector(".budget");
+        expect(line?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+            `${en["widget.budget"]} 3 / 10`,
+        );
+        expect(line?.getAttribute("data-exhausted")).toBe("no");
+    });
+
+    it("marks the budget exhausted once the maximum is reached", async () => {
+        const element = await renderWidget({
+            [TRACE_ATTRIBUTE]: [],
+            [BUDGET_ATTRIBUTE]: budget(10, 10),
+        });
+        const line = element.shadowRoot?.querySelector(".budget");
+        expect(line?.getAttribute("data-exhausted")).toBe("yes");
+        expect(line?.textContent).toContain(en["widget.budget.exhausted"]);
+        expect(line?.textContent).toContain("10 / 10");
+    });
+
+    it("never shows a negative remainder on an accepted overshoot", async () => {
+        // The policy admits a demand already in flight, so consumed may pass the
+        // maximum; the display must stay two published counts.
+        const element = await renderWidget(
+            { [TRACE_ATTRIBUTE]: [], [BUDGET_ATTRIBUTE]: budget(5, 2) },
+            "fr",
+        );
+        const text = (element.shadowRoot?.querySelector(".budget")?.textContent ?? "")
+            .replace(/\s+/g, " ")
+            .trim();
+        expect(text).toBe(`${fr["widget.budget"]} 5 / 2 ${fr["widget.budget.exhausted"]}`);
+        expect(text).not.toContain("-");
+        expect(text).not.toContain("−");
+    });
+
+    it("shows a missing value rather than a zero when no budget is published", async () => {
+        const element = await renderWidget({ [TRACE_ATTRIBUTE]: [] });
+        const line = element.shadowRoot?.querySelector(".budget");
+        expect(line?.getAttribute("data-exhausted")).toBe("unknown");
+        expect(line?.textContent).toContain("—");
+        expect(line?.textContent).not.toContain("0");
+    });
+
+    it("treats a partially published budget as absent", async () => {
+        const element = await renderWidget({
+            [TRACE_ATTRIBUTE]: [],
+            [BUDGET_ATTRIBUTE]: { consumed: 3 },
+        });
+        expect(element.shadowRoot?.querySelector(".budget")?.textContent).toContain("—");
+    });
+
+    it("shows the budget of a zero maximum as exhausted, not as unlimited", async () => {
+        const element = await renderWidget({
+            [TRACE_ATTRIBUTE]: [],
+            [BUDGET_ATTRIBUTE]: {
+                consumed: 0,
+                maximum: 0,
+                exhausted: true,
+                reason: "available",
+            },
+        });
+        const line = element.shadowRoot?.querySelector(".budget");
+        expect(line?.getAttribute("data-exhausted")).toBe("yes");
+        expect(line?.textContent).toContain("0 / 0");
+    });
+
+    it("does not add a second visibility signal", async () => {
+        // A published budget without a trace must not show the widget: the policy
+        // is off, and the trace attribute is the only signal of that.
+        const host = await freshHost();
+        const entries = host.resolved("thermostat_widget");
+        expect(
+            host.visible(entries, contextOf(host, { [BUDGET_ATTRIBUTE]: budget(1, 10) })),
+        ).toHaveLength(0);
     });
 });
 

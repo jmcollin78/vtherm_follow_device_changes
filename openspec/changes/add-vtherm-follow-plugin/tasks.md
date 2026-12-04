@@ -493,6 +493,21 @@ Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc 
 - [x] 12.3 Rewrite the accepted limitation of `README.md` ("The budget can overshoot by the commands already in flight"): the overshoot is now bounded by the demands in flight, and the paragraph states explicitly that one demand reaching several equipments costs one unit, so the ceiling no longer depends on the number of underlyings.
 - [x] 12.4 Correct the wording that still counts commands: the helper text of `max_induced_commands` in `ui/src/translations.ts` and in both integration translation files states that a unit is an induced demand — one followed change — never a command per equipment; keep the label and both locales at parity and keep `README.md`'s settings table consistent.
 
+## 13. Budget visible in the overview widget
+
+> Le budget est la seule information qui manque pour lire la trace : une entrée refusée
+> « budget épuisé » ne dit rien sans le compteur qui l'a produite, et un budget qui s'épuise
+> en silence ressemble à une panne. La décision 10a le publie donc à côté de la trace, sous
+> sa propre clé, et le widget affiche la consommation rapportée au maximum. Le reste n'est
+> jamais calculé : la politique tolère un dépassement borné, donc un reste soustrait
+> pourrait devenir négatif.
+
+- [x] 13.1 Publish the budget in `manager.py`: add `ATTR_BUDGET` to `const.py` beside `ATTR_DECISION_TRACE`, under the same key rules and its own docstring; in `add_custom_attributes`, next to the trace and inside the same `enabled` gate and the same contained handler, publish `{consumed, maximum, exhausted, reason}` from `BudgetState`. Derive `exhausted` from the existing property so that `maximum = 0` reads as spent rather than as a division artefact, and publish no remainder.
+- [x] 13.2 Republish the budget on every path that changes it without taking a decision: rename `_schedule_trace_refresh` to `_schedule_state_refresh` (it now refreshes both attributes) and call it from `_restore_budget_on_inactivity`, from the restore in `_rearm_on_command` and from `async_on_configuration_changed` when the maximum changed. Prove the rule in `tests/test_policy.py` and `tests/test_trace.py`: the attribute is present while the switch is on and absent while it is off; a zero maximum publishes an exhausted state; the inactivity reset and the rearm each request a refresh after zeroing the counter; the trace attribute is left untouched by a reset.
+- [x] 13.3 Add the budget key to `ui/src/keys.ts` and render the budget line in `ui/src/widget.ts` above the trace table: consumed against the maximum using `formatNumber`, an exhausted marker driven by the published flag, a missing value when the attribute is absent (never a zero), and no computed remainder anywhere. Add the EN and FR strings to `ui/src/translations.ts` in both locales and keep `widget.title`-style keys parity; the wording must use "equipment(s)" and never a term reserved by `tests/test_trace.py`.
+- [x] 13.4 Cover the rendering in `ui/test/widget.test.ts`: the line shows the consumed count against the maximum; the exhausted marker appears once the count reaches the maximum; a count above the maximum still renders both published numbers and no negative; an absent budget renders the missing value and not a zero. Run `tsc --noEmit`.
+- [x] 13.5 Document the display in `README.md` (the widget paragraph and the settings table, keeping the unit cell equal to `ConfigField.unit`), rebuild the bundle with `npm run build`, re-pin `EXPECTED_SHA256` in `tests/test_bundle.py` after two identical builds, and run the full Python and UI suites.
+
 ## Workflow follow-up
 
 - Archive the change after review approval.
@@ -699,4 +714,26 @@ Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc 
   Le bundle a été reconstruit (empreinte `60b460b9…eb8fdb`, deux builds
   identiques) et `EXPECTED_SHA256` mis à jour. Suite complète : 292 tests Python
   verts, 105 tests UI verts, `tsc --noEmit` propre, `openspec validate` valide
+  avec le seul avertissement pré-existant de `follow-config-card`.
+- **2026-12-04** — Section 13 terminée et vérifiée (80/82 tâches ; restent 8.2 et
+  11.8, qui exigent une instance HA réelle). Le budget est publié sous
+  `ATTR_BUDGET` (`{DOMAIN}_budget`) à côté de la trace, dans la même garde
+  `enabled` et le même `except` contenu, sous la forme
+  `{consumed, maximum, exhausted, reason}` — **sans reste** : la politique admet
+  un dépassement borné (5 demandes pour un plafond de 2, déjà documenté), donc un
+  reste soustrait serait négatif et aucune UI ne doit pouvoir l'afficher.
+  `exhausted` est calculé en Python parce que `max_induced_commands = 0` y signifie
+  déjà « budget épuisé », un `0 / 0` ne doit jamais se lire comme « disponible ».
+  `_schedule_trace_refresh` est devenu `_schedule_state_refresh` (il publie les
+  deux attributs) et nudge désormais aussi les trois chemins qui changent le
+  budget sans décision : reset d'inactivité, réarmement par geste, et changement
+  de `maximum` (détecté sur `BudgetState.maximum`, donc un changement sans effet
+  sur le budget ne coûte aucun état). **Preuve par mutation** : retirer le nudge
+  du reset fait tomber 1 test, celui du réarmement 2, celui du `maximum` 1, et
+  retirer la publication 4 ; côté UI, remplacer les deux comptes par un reste
+  affiche `Budget -3 épuisé` et fait tomber 4 tests. La visibilité du widget reste
+  gouvernée par la seule trace (test dédié : un budget publié sans trace ne montre
+  rien). Le bundle est reconstruit (empreinte `21632216…2afaf`, deux builds
+  identiques) et `EXPECTED_SHA256` mis à jour. Suite complète : 305 tests Python
+  verts, 112 tests UI verts, `tsc --noEmit` propre, `openspec validate` valide
   avec le seul avertissement pré-existant de `follow-config-card`.

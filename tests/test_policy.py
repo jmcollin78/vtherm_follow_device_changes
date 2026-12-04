@@ -19,7 +19,7 @@ from __future__ import annotations
 import inspect
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 from vtherm_api import (
@@ -1300,6 +1300,84 @@ async def test_switching_to_a_zero_period_disarms_the_window(policy: Any) -> Non
     assert manager.budget.consumed == 1
 
 
+# ---------------------------------------------------------------------------
+# 13.2 — the budget is republished on the paths that take no decision
+# ---------------------------------------------------------------------------
+
+
+async def test_the_inactivity_reset_republishes_the_budget(policy: Any) -> None:
+    """The reset changes no decision, so it must nudge a republish itself."""
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 5, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    assert manager.budget.consumed == 1
+    await manager.hass.async_drain()
+    before = thermostat.state_refresh_requests
+
+    _arm_budget_reset(manager)["action"](None)
+    await manager.hass.async_drain()
+
+    assert manager.budget.consumed == 0
+    assert thermostat.state_refresh_requests == before + 1, (
+        "the restored budget stays invisible until the next verdict"
+    )
+
+
+async def test_the_rearm_republishes_the_budget(policy: Any) -> None:
+    """A gesture restores the budget without recording an entry of its own."""
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 1, CONF_BUDGET_RESET_DELAY_SEC: 0}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    assert manager.budget.exhausted is True
+    await manager.hass.async_drain()
+    before = thermostat.state_refresh_requests
+
+    await manager.async_on_external_command(
+        ExternalCommandInfo(
+            kind=ExternalCommandKind.TEMPERATURE,
+            source=ExternalCommandSource.USER,
+            origin=None,
+            intention_revision=2,
+            monotonic=0.0,
+        )
+    )
+    await manager.hass.async_drain()
+
+    assert manager.budget.consumed == 0
+    assert thermostat.state_refresh_requests >= before + 1
+
+
+async def test_a_maximum_change_republishes_the_budget(policy: Any) -> None:
+    """The maximum moves the published budget with no decision taken."""
+    from custom_components.vtherm_follow_device_changes import config_store
+
+    manager, thermostat = policy({CONF_MAX_INDUCED_COMMANDS: 3})
+    await manager.hass.async_drain()
+    before = thermostat.state_refresh_requests
+
+    entry = config_store.get_dedicated_entry(manager.hass, thermostat.unique_id)
+    config_store.apply_values(manager.hass, entry, {CONF_MAX_INDUCED_COMMANDS: 7})
+    await manager.async_on_configuration_changed()
+    await manager.hass.async_drain()
+
+    assert manager.budget.maximum == 7
+    assert thermostat.state_refresh_requests == before + 1
+
+
+async def test_an_unchanged_maximum_costs_no_state_write(policy: Any) -> None:
+    """A configuration change with no effect on the budget republishes nothing."""
+    manager, thermostat = policy({CONF_MAX_INDUCED_COMMANDS: 3})
+    await manager.hass.async_drain()
+    before = thermostat.state_refresh_requests
+
+    await manager.async_on_configuration_changed()
+    await manager.hass.async_drain()
+
+    assert thermostat.state_refresh_requests == before
+
+
 async def test_unloading_the_policy_cancels_the_window(policy: Any) -> None:
     """A surviving timer would call into a manager the core has unloaded."""
     manager, _ = policy(
@@ -1586,3 +1664,57 @@ def test_the_manager_implements_only_the_hooks_it_needs() -> None:
         assert inspect.iscoroutinefunction(
             getattr(FollowManager, method)
         ), f"{method} must be a coroutine"
+
+
+# ---------------------------------------------------------------------------
+# thread safety — every timer callback runs on the event loop
+# ---------------------------------------------------------------------------
+
+
+def _runs_on_the_event_loop(action: Callable) -> bool:
+    """Whether Home Assistant runs ``action`` on the loop rather than in a thread.
+
+    A timer action is handed to an executor thread unless Home Assistant can tell
+    it belongs to the loop: either it is a coroutine function, which the job
+    awaits, or it carries the ``@callback`` marker. Anything else runs off-loop,
+    where the policy cannot call ``hass.async_create_task``.
+    """
+    return inspect.iscoroutinefunction(action) or bool(
+        getattr(action, "_hass_callback", False)
+    )
+
+
+async def test_the_debounce_timer_runs_on_the_event_loop(policy: Any) -> None:
+    """The deadline callback must not be handed to an executor thread.
+
+    From an executor thread the policy cannot schedule the application it needs —
+    ``hass.async_create_task`` is reserved for the loop — so a custom integration
+    gets a ``RuntimeError`` instead of a debounce. The deadline therefore stays a
+    plain function marked with ``@callback``, which also keeps the hook budget
+    from being spent waiting for the debounce.
+    """
+    manager, _ = policy({CONF_CANDIDATE_DELAY_SEC: 5})
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+
+    armed = [r for r in _scheduled(manager.hass) if r["delay"] == 5]
+    assert armed, "no debounce timer was armed"
+    action = armed[-1]["action"]
+    assert _runs_on_the_event_loop(action), (
+        "the debounce callback is neither a coroutine nor marked with @callback, "
+        "so Home Assistant runs it in an executor thread where "
+        "hass.async_create_task raises"
+    )
+
+
+async def test_the_budget_reset_timer_runs_on_the_event_loop(policy: Any) -> None:
+    """The inactivity reset touches loop-owned state, so it runs on the loop too."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 1, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+
+    action = _arm_budget_reset(manager)["action"]
+    assert _runs_on_the_event_loop(action), (
+        "the budget-reset callback is neither a coroutine nor marked with "
+        "@callback, so Home Assistant runs it in an executor thread"
+    )

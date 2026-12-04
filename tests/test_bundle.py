@@ -63,10 +63,9 @@ _SOURCE_MAP = re.compile(r"//[#@]\s*sourceMappingURL=(\S+)")
 
 #: SHA-256 of the committed bundle. ``npm run build`` twice on the same sources
 #: produced this same digest, which is what makes it a fingerprint rather than a
-#: snapshot of one machine's output. The digest survived the 0.1.3 bump unchanged:
-#: the version is not part of the module, only of the URL that serves it, so a
-#: release that adds no dashboard feature leaves this fingerprint as it was.
-EXPECTED_SHA256 = "60b460b90b08e42a0a85bfac15e0ee7fe7a5880db528a49a1fc5431802eb8fdb"
+#: snapshot of one machine's output. Re-pinned by task 13.5: the budget line adds
+#: a second published attribute to the widget, so the module itself changed.
+EXPECTED_SHA256 = "21632216d8184c39ad3937d6b2575402eb6547190bae7cfaf822a58a7442afaf"
 
 
 def _bundle_text() -> str:

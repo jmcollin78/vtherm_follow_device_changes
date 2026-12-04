@@ -23,8 +23,8 @@ import { getEntryEntities } from "@vtherm/dashboard-sdk";
 import { property } from "lit/decorators.js";
 
 import { defineElement, FollowElement } from "./base.js";
-import { formatClock, missing } from "./format.js";
-import { TRACE_ATTRIBUTE, isVerdict, type Verdict } from "./keys.js";
+import { formatClock, formatNumber, missing } from "./format.js";
+import { BUDGET_ATTRIBUTE, TRACE_ATTRIBUTE, isVerdict, type Verdict } from "./keys.js";
 import type { MessageKey } from "./translations.js";
 
 /** One decision, as `trace.py` serializes it. */
@@ -38,6 +38,18 @@ interface TraceEntry {
     /** The verdict, one of the closed vocabulary. */
     readonly verdict: string;
     /** Why, as a stable code. */
+    readonly reason: string;
+}
+
+/** The budget, as `BudgetState.as_dict` publishes it. */
+interface PublishedBudget {
+    /** The units consumed in the current period. */
+    readonly consumed: number;
+    /** The configured allowance. `0` means the feature is disabled, not unlimited. */
+    readonly maximum: number;
+    /** Whether no further command may be induced, as the manager decided. */
+    readonly exhausted: boolean;
+    /** Why the budget stopped consuming, as a stable code. */
     readonly reason: string;
 }
 
@@ -67,16 +79,63 @@ export class FollowWidget extends FollowElement {
         }
         const shown = entries.slice(0, SHOWN);
         return html`
-                    <h3 class="title">${this.t("widget.title")}</h3>
-                    ${
-                        shown.length === 0
-                            ? html`<p class="empty">${this.t("widget.empty")}</p>`
-                            : this.table(shown)
-                    }
-                    ${entries.length > shown.length
-                        ? html`<p class="more">${this.t("widget.more", { count: entries.length - shown.length })}</p>`
-                        : nothing}
+            <h3 class="title">${this.t("widget.title")}</h3>
+            ${this.budgetLine()}
+            ${
+                shown.length === 0
+                    ? html`<p class="empty">${this.t("widget.empty")}</p>`
+                    : this.table(shown)
+            }
+            ${
+                entries.length > shown.length
+                    ? html`<p class="more">
+                          ${this.t("widget.more", { count: entries.length - shown.length })}
+                      </p>`
+                    : nothing
+            }
         `;
+    }
+
+    /**
+     * The consumed budget against its maximum, or an explicit missing value.
+     *
+     * The line is rendered from the published facts only: the two counts are
+     * shown as they are, and the exhausted marker is driven by the flag the
+     * manager computed. No remainder is ever computed here — the policy accepts a
+     * bounded overshoot, so a subtraction could go negative and any display of it
+     * would be wrong.
+     *
+     * A thermostat whose state carries no budget attribute renders the placeholder
+     * rather than a zero: "no budget published" and "nothing consumed" are two
+     * different facts.
+     */
+    private budgetLine(): TemplateResult | typeof nothing {
+        const budget = this.budget();
+        if (budget === undefined) {
+            return html`<p class="budget" data-exhausted="unknown">
+                ${this.t("widget.budget")} ${missing()}
+            </p>`;
+        }
+        const consumed = formatNumber(budget.consumed, this.locale, 0);
+        const maximum = formatNumber(budget.maximum, this.locale, 0);
+        return html`<p class="budget" data-exhausted=${budget.exhausted ? "yes" : "no"}>
+            ${this.t("widget.budget")} ${consumed} / ${maximum}
+            ${
+                budget.exhausted
+                    ? html`<span class="exhausted">${this.t("widget.budget.exhausted")}</span>`
+                    : nothing
+            }
+        </p>`;
+    }
+
+    /** The budget published for this thermostat, or `undefined` when absent. */
+    private budget(): PublishedBudget | undefined {
+        const hass = this.hass;
+        if (hass === undefined) return undefined;
+        const climate = getEntryEntities(hass, this.thermostatId).climate;
+        const state = climate === undefined ? undefined : hass.states[climate];
+        if (!state) return undefined;
+        return budgetOf(state.attributes[BUDGET_ATTRIBUTE]);
     }
 
     /** The recorded decisions of this thermostat, most recent first. */
@@ -85,7 +144,8 @@ export class FollowWidget extends FollowElement {
         if (hass === undefined) return undefined;
         const climate = getEntryEntities(hass, this.thermostatId).climate;
         const state = climate === undefined ? undefined : hass.states[climate];
-        if (!state || state.state === "unavailable" || state.state === "unknown") return undefined;
+        if (!state || state.state === "unavailable" || state.state === "unknown")
+            return undefined;
         const trace = state.attributes[TRACE_ATTRIBUTE];
         if (!Array.isArray(trace)) {
             return undefined;
@@ -118,9 +178,7 @@ export class FollowWidget extends FollowElement {
                     ${entries.map(
                         (entry) => html`
                             <tr>
-                                <td>
-                                    ${formatClock(entry.at, this.locale, this.twelveHour)}
-                                </td>
+                                <td>${formatClock(entry.at, this.locale, this.twelveHour)}</td>
                                 <td>${entry.equipment === "" ? missing() : entry.equipment}</td>
                                 <td>${this.valueText(entry.value)}</td>
                                 <td>
@@ -168,11 +226,35 @@ export class FollowWidget extends FollowElement {
     }
 
     static override styles = css`
-        :host { display: block; min-width: 0; overflow-x: auto; }
-        .title { margin: 0 0 8px; }
-        .entries { width: 100%; text-align: start; border-spacing: 8px 4px; }
-        .entries th { text-align: start; }
-        .entries td { overflow-wrap: anywhere; }
+        :host {
+            display: block;
+            min-width: 0;
+            overflow-x: auto;
+        }
+        .title {
+            margin: 0 0 8px;
+        }
+        .budget {
+            margin: 0 0 8px;
+            font-variant-numeric: tabular-nums;
+        }
+        .budget[data-exhausted="yes"] {
+            font-weight: bold;
+        }
+        .exhausted {
+            margin-inline-start: 6px;
+        }
+        .entries {
+            width: 100%;
+            text-align: start;
+            border-spacing: 8px 4px;
+        }
+        .entries th {
+            text-align: start;
+        }
+        .entries td {
+            overflow-wrap: anywhere;
+        }
     `;
 }
 
@@ -206,3 +288,35 @@ function traceEntryOf(value: unknown): TraceEntry | undefined {
 
 /** The verdict type, re-exported so a test can build an entry from it. */
 export type { Verdict };
+
+/**
+ * Read the published budget, or `undefined` when it is not one.
+ *
+ * Both counts must be finite numbers and the flag a boolean: a partially
+ * published budget is treated as absent rather than guessed at, so the widget
+ * shows the placeholder instead of a number the integration never stated.
+ */
+function budgetOf(value: unknown): PublishedBudget | undefined {
+    if (typeof value !== "object" || value === null) {
+        return undefined;
+    }
+    const record = value as Record<string, unknown>;
+    const consumed = record["consumed"];
+    const maximum = record["maximum"];
+    const exhausted = record["exhausted"];
+    if (
+        typeof consumed !== "number" ||
+        !Number.isFinite(consumed) ||
+        typeof maximum !== "number" ||
+        !Number.isFinite(maximum) ||
+        typeof exhausted !== "boolean"
+    ) {
+        return undefined;
+    }
+    return {
+        consumed,
+        maximum,
+        exhausted,
+        reason: typeof record["reason"] === "string" ? record["reason"] : "",
+    };
+}

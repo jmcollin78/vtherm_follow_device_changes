@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
-from homeassistant.core import CALLBACK_TYPE
+from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.helpers.event import async_call_later
 from vtherm_api import (
     ExternalCommandInfo,
@@ -47,6 +47,7 @@ from .const import (
     DATA_MANAGERS,
     DEMAND_ORIGIN,
     DOMAIN,
+    ATTR_BUDGET,
     ATTR_DECISION_TRACE,
     MANAGER_NAME,
     VERDICT_AMBIGUOUS,
@@ -167,6 +168,23 @@ class BudgetState:
     def exhausted(self) -> bool:
         """Whether no further command may be induced."""
         return self.consumed >= self.maximum
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the state as published, with no remainder and no derived value.
+
+        The four facts are what the question "how much of the budget is spent?"
+        needs. A remainder is deliberately absent: ``consumed`` may pass
+        ``maximum`` by the demands already in flight, so a subtracted remainder
+        could be negative and any display of it would be wrong. ``exhausted`` is
+        stated here rather than left to the reader because ``maximum == 0`` already
+        means a spent budget, a rule the manager owns.
+        """
+        return {
+            "consumed": self.consumed,
+            "maximum": self.maximum,
+            "exhausted": self.exhausted,
+            "reason": self.reason,
+        }
 
 
 class FollowManager:
@@ -330,11 +348,19 @@ class FollowManager:
         this hook is also reached through ``async_on_enabled_changed(True)``, and
         restarting the window there would let repeated switch-ons postpone the
         restoration indefinitely.
+
+        The maximum is the one value that moves the published budget without any
+        decision being taken, so a change to it republishes the attributes —
+        observed on the budget itself, so that a change with no effect on it costs
+        no state write.
         """
         previous = self._budget_reset_delay()
+        previous_maximum = self._budget.maximum
         self._refresh_values()
         if self._budget_reset_delay() != previous:
             self._rearm_budget_reset()
+        if self._budget.maximum != previous_maximum:
+            self._schedule_state_refresh()
 
     @property
     def values(self) -> dict[str, Any]:
@@ -372,18 +398,20 @@ class FollowManager:
         self._decision_sink = sink
 
     def add_custom_attributes(self, attributes: dict[str, Any]) -> None:
-        """Publish the decision trace while the switch is on.
+        """Publish the decision trace and the budget while the switch is on.
 
         The core calls this from its own state update, for every feature manager
-        that declares it. Three rules apply:
+        that declares it. Three rules apply, to both keys alike:
 
-        * the attribute lives under :data:`const.ATTR_DECISION_TRACE`, a key of
-          this integration — never the core's removed tracking block;
+        * the attributes live under :data:`const.ATTR_DECISION_TRACE` and
+          :data:`const.ATTR_BUDGET`, keys of this integration — never the core's
+          removed tracking block;
         * nothing at all is written while the switch is off, so a disabled policy
           leaves the thermostat's state exactly as the thermostat integration
           publishes it;
         * an empty trace still publishes an empty list, which is a real answer —
-          "nothing decided yet" — and not a missing attribute.
+          "nothing decided yet" — and not a missing attribute. The budget is
+          published the same way, even when it is spent.
 
         A failure is contained: publishing is cosmetic, and an exception escaping
         would corrupt the core's attribute build.
@@ -392,9 +420,11 @@ class FollowManager:
             if not self.enabled:
                 return
             attributes[ATTR_DECISION_TRACE] = self._trace.as_list()
+            attributes[ATTR_BUDGET] = self._budget.as_dict()
         except Exception:  # pylint: disable=broad-except
             _LOGGER.exception(
-                "%s - could not publish the follow decision trace", self._thermostat
+                "%s - could not publish the follow decision trace and budget",
+                self._thermostat,
             )
 
     def _close_trace_time(self) -> Any:
@@ -465,7 +495,14 @@ class FollowManager:
         if delay <= 0 or self._budget.consumed <= 0:
             return
 
+        @callback
         def _fire(_now: Any) -> None:
+            """Clear the record, then give the budget back.
+
+            Marked with ``@callback`` so it runs on the event loop: it touches the
+            policy state the loop owns. Without the mark Home Assistant hands a
+            plain function to an executor thread.
+            """
             self._budget_reset_cancel = None
             self._restore_budget_on_inactivity()
 
@@ -485,6 +522,10 @@ class FollowManager:
             "%s - follow budget restored after a period without an induced command",
             self._thermostat,
         )
+        # The counters changed without a decision, so nothing else would republish
+        # them: without this nudge the dashboard would keep showing the spent
+        # budget until the next verdict.
+        self._schedule_state_refresh()
 
     def _gate_entity(self) -> Any:
         """Return the live switch of this thermostat, when it exists."""
@@ -812,9 +853,18 @@ class FollowManager:
         )
         self._pending = candidate
 
+        @callback
         def _fire(_now: Any) -> None:
-            # The timer callback cannot await: the application is scheduled so the
-            # hook budget is never spent waiting for the debounce.
+            """Schedule the adoption of the candidate once the delay elapsed.
+
+            Marked with ``@callback`` because it must run on the event loop: it
+            calls :meth:`HomeAssistant.async_create_task`, which is illegal from
+            the executor thread Home Assistant uses for a plain function. Without
+            the mark it raises ``RuntimeError: ... calls hass.async_create_task
+            from a thread other than the event loop``. The callback cannot await
+            itself, so the application is scheduled and the hook budget is never
+            spent waiting for the debounce.
+            """
             self._hass.async_create_task(self._async_apply(candidate))
 
         candidate.cancel = async_call_later(self._hass, delay, _fire)
@@ -1187,6 +1237,10 @@ class FollowManager:
         self._budget.counted_demands.clear()
         self._budget.reason = BUDGET_REASON_REARMED
         _LOGGER.debug("%s - follow policy rearmed by %s", self._thermostat, info.kind)
+        # The trace entry written by ``_take_pending`` already nudged a refresh;
+        # this one only matters when there was nothing pending, and is coalesced
+        # with it otherwise.
+        self._schedule_state_refresh()
 
     # ------------------------------------------------------------------
     # Pending candidate and hold
@@ -1337,21 +1391,26 @@ class FollowManager:
                 self._thermostat,
             )
             return
-        self._schedule_trace_refresh()
+        self._schedule_state_refresh()
 
-    def _schedule_trace_refresh(self) -> None:
+    def _schedule_state_refresh(self) -> None:
         """Ask the thermostat to republish its attributes, at most once per loop.
 
-        The trace is published through ``add_custom_attributes``, which the core
-        calls when *it* writes the thermostat state. Without this nudge a verdict
-        would only become visible on the next cycle of the thermostat, which for an
-        idle thermostat can be minutes. The refresh is coalesced because a single
-        observation can record several verdicts, and each one must not cost a state
-        write.
+        The trace and the budget are published through ``add_custom_attributes``,
+        which the core calls when *it* writes the thermostat state. Without this
+        nudge a change would only become visible on the next cycle of the
+        thermostat, which for an idle thermostat can be minutes. The refresh is
+        coalesced because a single observation can record several verdicts, and
+        each one must not cost a state write.
+
+        Called from the verdict path, and from every path that changes the budget
+        without taking a decision — the inactivity reset, the gesture rearm and a
+        configuration change that moves the maximum — so a restored budget is
+        visible at once instead of on the next decision.
 
         The refresh is contained: a thermostat without the extension, or one that
-        raises, leaves the recorded trace in place — publishing is cosmetic, and a
-        failure must never surface in the observation hook.
+        raises, leaves the recorded trace and budget in place — publishing is
+        cosmetic, and a failure must never surface in the observation hook.
         """
         if self._refresh_scheduled:
             return
@@ -1366,7 +1425,8 @@ class FollowManager:
                 await refresh()
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.debug(
-                    "%s - the thermostat refused a state refresh; the trace stays recorded",
+                    "%s - the thermostat refused a state refresh; "
+                    "the trace and the budget stay recorded",
                     self._thermostat,
                 )
             finally:
