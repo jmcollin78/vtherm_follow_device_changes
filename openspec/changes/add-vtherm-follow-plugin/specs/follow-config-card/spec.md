@@ -278,6 +278,8 @@ upward marker and listed in a keyed legend that remains legible at narrow widths
 
 - **WHEN** the drawing is rendered
 - **THEN** each downward marker shows how many units of the budget it consumed
+- **AND** the drawing attributes one unit to a demand, never one unit per equipment the demand
+  reaches
 
 ### Requirement: Verdicts of the drawing use the closed vocabulary
 

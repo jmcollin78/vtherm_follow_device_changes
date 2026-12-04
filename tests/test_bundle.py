@@ -66,7 +66,7 @@ _SOURCE_MAP = re.compile(r"//[#@]\s*sourceMappingURL=(\S+)")
 #: snapshot of one machine's output. The digest survived the 0.1.3 bump unchanged:
 #: the version is not part of the module, only of the URL that serves it, so a
 #: release that adds no dashboard feature leaves this fingerprint as it was.
-EXPECTED_SHA256 = "2a42a2c69d2f78bed630a131830eb382f57159c2dd11948b9b1ff14bd9955479"
+EXPECTED_SHA256 = "60b460b90b08e42a0a85bfac15e0ee7fe7a5880db528a49a1fc5431802eb8fdb"
 
 
 def _bundle_text() -> str:

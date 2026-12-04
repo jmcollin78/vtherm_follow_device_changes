@@ -61,7 +61,8 @@ config flow, the options flow and the WebSocket write path:
 | `restart_candidate_on_duplicate` | duplicate silently ignored      | false   | —                                    |
 
 Two defaults deliberately depart from the values the core hard-codes, because the core's budget
-of 3 induced commands proved too restrictive in practice:
+of 3 induced commands proved too restrictive in practice — and because it counted the wrong
+unit:
 
 - the budget defaults to **10** instead of 3, so an ordinary follow session — a few successive
   setpoint corrections on an equipment that lags — is not cut short;
@@ -70,6 +71,13 @@ of 3 induced commands proved too restrictive in practice:
   gesture. A thermostat the user has not touched for five minutes is not in a loop, so keeping
   the budget spent protects against nothing and silently disables the feature for the rest of
   the day.
+
+The counted unit is the **induced demand**, not the command a demand produces. A demand reaching
+several equipments still costs one unit, so the budget bounds the decisions the policy takes and
+not the topology of the installation. The distinction is visible on a real installation: counting
+commands, a thermostat over four underlyings spent four units per followed change and reported
+"Budget épuisé" after three presses on the setpoint arrows, with a default of ten; a thermostat
+over ten underlyings would have been cut short on the first press.
 
 The reset only ever restores the budget: it does not discard a pending decision, it is not
 triggered by the user's own commands, and a delay of 0 restores the core's behaviour — the

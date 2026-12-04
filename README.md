@@ -149,7 +149,7 @@ configuration is also what the dashboard's central page edits.
 | ----------------------------------------- | -------------------------------- | ------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Debounce before adopting a setpoint       | `candidate_delay_sec`            | 5       | 1 – 30  | s        | How long the equipment must report the same setpoint before the plugin forwards it. A repeated identical report does not restart it by default.                          |
 | Post-off window                           | `off_settle_delay_sec`           | 15      | 0 – 120 | s        | Setpoint reports arriving within this window after an off command are ignored. **0 disables the window.**                                                                |
-| Commands allowed per intention            | `max_induced_commands`           | 10      | 0 – 20  | commands | The number of extra setpoint changes the plugin may emit for one user gesture. **0 suspends induced commands entirely.** Ordinary thermostat commands are never counted. |
+| Commands allowed per intention            | `max_induced_commands`           | 10      | 0 – 20  | commands | The number of extra followed changes the plugin may apply for one user gesture. One followed change costs one unit, however many equipments it drives. **0 suspends induced commands entirely.** Ordinary thermostat commands are never counted. |
 | Budget reset period                       | `budget_reset_delay_sec`         | 300     | 0 – 3600 | s       | How long the budget stays as it is after the last command the plugin induced. Once this period elapses without any induced command, the budget is restored. **0 disables the automatic reset: only a gesture on the thermostat restores the budget then.** |
 | Ambiguity threshold (in steps)            | `ambiguity_step_ratio`           | 1       | 0 – 5   | steps    | A reported setpoint whose gap to the last sent one does not exceed this many equipment steps is treated as a rounding artefact and ignored. **0 keeps only the exact echo; 1 ignores a one-step report; 5 tolerates up to five steps.** |
 | Restart the debounce on a repeated report | `restart_candidate_on_duplicate` | off     | —       | —        | When on, a report repeating the pending one waits the debounce again *from now*. Off keeps the first deadline.                                                           |
@@ -204,20 +204,29 @@ observe.
 
 ## Accepted limitations
 
-Three behaviours are deliberate, and knowing them saves a confusing diagnosis.
+Four behaviours are deliberate, and knowing them saves a confusing diagnosis.
 
-### The budget can overshoot by the commands already in flight
+### The budget counts demands, not the commands a demand sends
 
-The budget counts the commands that are actually **sent**, through the core's
-command-sent hook — not the commands the plugin is about to submit. A command
-that is submitted but never sent consumes nothing, which is what makes the budget
-reflect reality rather than intent.
+The budget does not count commands. It counts the **demands** the plugin submits,
+one unit each, however many equipments a demand reaches. A thermostat over
+four underlyings therefore spends one unit per followed change, exactly like a
+thermostat over one, and the ceiling no longer depends on the size of the
+installation. This is the intended rule, not an approximation: the budget exists
+to break command loops, and a loop needs a fresh admitted demand per step, so
+counting demands already bounds it.
 
-The consequence: when several reports are already past the debounce and queued in
-front of the send, the batch can cross the ceiling by as many commands as were
-already in flight. The overshoot is bounded by that in-flight set, never by the
-rate of reports, and the ceiling still stops *new* commands the moment it is
-reached.
+### The budget can overshoot by the demands already in flight
+
+The budget is charged when a command is actually **sent**, through the core's
+command-sent hook — not when the plugin is about to submit the demand. A demand
+the core refuses costs nothing, which is what makes the budget reflect reality
+rather than intent.
+
+The consequence: when several demands are already past the debounce and queued in
+front of the send, the batch can complete more demands than the budget had left.
+The overshoot is bounded by that in-flight set, never by the rate of reports, and
+the ceiling still stops *new* demands the moment it is reached.
 
 ### The reset period bounds a burst, not a loop
 

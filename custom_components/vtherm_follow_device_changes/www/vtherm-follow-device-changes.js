@@ -364,7 +364,7 @@ const M = 30, Si = 15e3, y = 19, xi = 0.5, Ei = 0.4, we = 2, Ti = {
   // -- Field helpers ------------------------------------------------------
   "field.candidate_delay_sec.helper": "How long the policy waits before adopting a setpoint the equipment reported.",
   "field.off_settle_delay_sec.helper": "A setpoint reported within this window after an OFF was sent is ignored.",
-  "field.max_induced_commands.helper": "How many commands the policy may send to the thermostat between two user commands.",
+  "field.max_induced_commands.helper": "How many followed changes the policy may apply between two user commands. One followed change costs one unit, however many equipments it drives.",
   "field.budget_reset_delay_sec.helper": "How long the budget stays as it is after the last command the policy induced. Once this period elapses without any induced command, the budget is restored. 0 disables the reset.",
   "field.ambiguity_step_ratio.helper": "The reported setpoint is compared with the last setpoint sent. If the gap stays within this many equipment steps, the report is a rounding artefact and is ignored. 0 disables the check; 1 ignores a one-step report.",
   "field.restart_candidate_on_duplicate.helper": "When on, a repeated identical report restarts the debounce instead of leaving it alone.",
@@ -449,7 +449,7 @@ const M = 30, Si = 15e3, y = 19, xi = 0.5, Ei = 0.4, we = 2, Ti = {
   "field.restart_candidate_on_duplicate": "Relancer le délai sur un doublon",
   "field.candidate_delay_sec.helper": "Combien de temps la politique attend avant d'adopter une consigne rapportée par l'équipement.",
   "field.off_settle_delay_sec.helper": "Une consigne rapportée dans cette fenêtre après l'envoi d'un arrêt est ignorée.",
-  "field.max_induced_commands.helper": "Combien de commandes la politique peut envoyer au thermostat entre deux commandes utilisateur.",
+  "field.max_induced_commands.helper": "Nombre de changements suivis que la politique peut appliquer entre deux commandes utilisateur. Un changement suivi coûte une unité, quel que soit le nombre d'équipements qu'il pilote.",
   "field.budget_reset_delay_sec.helper": "Combien de temps le budget reste en l'état après la dernière commande induite par la politique. Une fois cette période écoulée sans aucune commande induite, le budget est restauré. 0 désactive la remise à zéro.",
   "field.ambiguity_step_ratio.helper": "La consigne rapportée est comparée à la dernière consigne envoyée. Si l'écart reste dans cette limite de pas de l'équipement, le rapport est un artefact d'arrondi et il est ignoré. 0 désactive le contrôle ; 1 ignore un rapport à un pas près.",
   "field.restart_candidate_on_duplicate.helper": "Activé, un rapport identique répété relance le délai au lieu de le laisser tel quel.",

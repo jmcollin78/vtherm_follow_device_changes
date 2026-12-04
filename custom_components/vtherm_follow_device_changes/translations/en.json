@@ -23,7 +23,7 @@
         "data_description": {
           "candidate_delay_sec": "How long the equipment must report the same setpoint before it is adopted. Bounded by the thermostat's preset-expiration hold limit, so the follow can never outlive a timed preset.",
           "off_settle_delay_sec": "Reports arriving within this window after an off command are ignored: they are a residual, not a new intention. Zero disables the window.",
-          "max_induced_commands": "The number of extra setpoint changes the plugin may emit for one user gesture. The thermostat's own requirements may still exceed it.",
+          "max_induced_commands": "The number of extra followed changes the plugin may apply for one user gesture. One followed change costs one unit, however many equipments it drives. The thermostat's own requirements may still exceed it.",
           "budget_reset_delay_sec": "How long the budget stays as it is after the last command the plugin induced. Once this period elapses without any induced command, the budget is restored. Zero disables the automatic reset: only a gesture on the thermostat restores the budget then.",
           "ambiguity_step_ratio": "When the equipment reports a setpoint it is compared with the last setpoint sent: if the gap between the two does not exceed this many equipment steps (for example one 0.5 °C step), the report is treated as a rounding artefact and ignored instead of being followed. 0 disables the check, 1 (the default) ignores a one-step report, 5 tolerates up to five steps.",
           "restart_candidate_on_duplicate": "When a report repeats the pending one, wait the debounce again from now. Off keeps the first deadline."
@@ -62,7 +62,7 @@
         "data_description": {
           "candidate_delay_sec": "How long the equipment must report the same setpoint before it is adopted. Bounded by the thermostat's preset-expiration hold limit.",
           "off_settle_delay_sec": "Reports arriving within this window after an off command are ignored. Zero disables the window.",
-          "max_induced_commands": "The number of extra setpoint changes the plugin may emit for one user gesture.",
+          "max_induced_commands": "The number of extra followed changes the plugin may apply for one user gesture. One followed change costs one unit, however many equipments it drives.",
           "budget_reset_delay_sec": "How long the budget stays as it is after the last command the plugin induced. Once this period elapses without any induced command, the budget is restored. Zero disables the automatic reset: only a gesture on the thermostat restores the budget then.",
           "ambiguity_step_ratio": "When the equipment reports a setpoint it is compared with the last setpoint sent: if the gap between the two does not exceed this many equipment steps (for example one 0.5 °C step), the report is treated as a rounding artefact and ignored instead of being followed. 0 disables the check, 1 (the default) ignores a one-step report, 5 tolerates up to five steps.",
           "restart_candidate_on_duplicate": "When a report repeats the pending one, wait the debounce again from now. Off keeps the first deadline."

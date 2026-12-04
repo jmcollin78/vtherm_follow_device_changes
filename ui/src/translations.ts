@@ -65,7 +65,7 @@ export const en = {
     "field.off_settle_delay_sec.helper":
         "A setpoint reported within this window after an OFF was sent is ignored.",
     "field.max_induced_commands.helper":
-        "How many commands the policy may send to the thermostat between two user commands.",
+        "How many followed changes the policy may apply between two user commands. One followed change costs one unit, however many equipments it drives.",
     "field.budget_reset_delay_sec.helper":
         "How long the budget stays as it is after the last command the policy induced. Once this period elapses without any induced command, the budget is restored. 0 disables the reset.",
     "field.ambiguity_step_ratio.helper":
@@ -168,7 +168,7 @@ export const fr = {
     "field.off_settle_delay_sec.helper":
         "Une consigne rapportée dans cette fenêtre après l'envoi d'un arrêt est ignorée.",
     "field.max_induced_commands.helper":
-        "Combien de commandes la politique peut envoyer au thermostat entre deux commandes utilisateur.",
+        "Nombre de changements suivis que la politique peut appliquer entre deux commandes utilisateur. Un changement suivi coûte une unité, quel que soit le nombre d'équipements qu'il pilote.",
     "field.budget_reset_delay_sec.helper":
         "Combien de temps le budget reste en l'état après la dernière commande induite par la politique. Une fois cette période écoulée sans aucune commande induite, le budget est restauré. 0 désactive la remise à zéro.",
     "field.ambiguity_step_ratio.helper":

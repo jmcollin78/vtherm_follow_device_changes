@@ -135,7 +135,7 @@
 - [x] 4.7 Implement the timed-preset hold around the debounce: acquire the hold while the candidate is pending, release it when the candidate is decided, dropped or replaced, and proceed without it when the hold is unavailable; verify with a test asserting the hold is released in all three paths and that an expiration falling inside the debounce is not processed before the decision.
 - [x] 4.8 Implement HVAC-mode adoption: only for a mode differing from both effective and requested mode and offered by the thermostat, requiring every other equipment to report the effective mode, refusing a mode forced by a protection, and discarding pending setpoint candidates on adoption; verify with unit tests for the aligned case, the misaligned case, the single-equipment case, the protection-forced case and the mode not offered.
 - [x] 4.9 Implement mixed-report ordering: the mode is evaluated before the setpoint and a refused mode does not prevent the setpoint from being evaluated; verify with a unit test on a single report carrying both changes.
-- [x] 4.10 Implement the after-send budget on the command-sent hook, bounded by `max_induced_commands`, shared per thermostat, not counting unsent commands, not counting ordinary thermostat commands, and reporting the ceiling reason; verify with unit tests for a budget of one, a budget of zero, an unsent command consuming nothing, and a user command not being blocked by an exhausted budget.
+- [x] 4.10 Implement the after-send budget on the command-sent hook, bounded by `max_induced_commands`, shared per thermostat, counted in **demands** rather than in the commands a demand produces (superseded by 12.1), not counting unsent commands, not counting ordinary thermostat commands, and reporting the ceiling reason; verify with unit tests for a budget of one, a budget of zero, an unsent command consuming nothing, and a user command not being blocked by an exhausted budget.
 - [x] 4.11 Implement intention rearming on the external-command hook: a user-sourced command discards pending decisions and restores the budget, an internal operation does not, and an on/off cycle of the switch does not restore the budget; verify with unit tests for those three cases.
 - [x] 4.12 Implement failure containment: an exception or a timeout in the observation handler is logged and leaves the thermostat's own behaviour unaffected; verify with a test injecting a raising handler and asserting the thermostat still processes its cycle.
 - [x] 4.13 Add a test asserting the policy takes no decision while the thermostat reports `accepts_external_demands == False`, and that it never reads a recalibration flag to compensate.
@@ -455,7 +455,7 @@ Verification: bundle version `0.1.1` rebuilt byte-for-byte; 267 Python and 102 U
 
 - [x] 10.1 Raise `DEFAULT_MAX_INDUCED_COMMANDS` to 10 in `const.py`, and rewrite the docstring above the defaults so it still describes what the core hard-coded rather than claiming the plugin repeats it; verify no other module hard-codes `3` for this setting (a grep or AST test over `custom_components/`) and that an explicit `0` still means "no induced command" through the resolution path, `_refresh_values` and `BudgetState.exhausted`.
 - [x] 10.2 Declare `CONF_BUDGET_RESET_DELAY_SEC = "budget_reset_delay_sec"` and a sixth `ConfigField` (integer, `min=0`, `max=3600`, `step=1`, unit `s`) placed in contract order after `max_induced_commands`, with its entry in `DEFAULT_OPTIONS`; verify the config flow, the options form and the WebSocket write path all expose it through this single declaration, that `0` is accepted as a legitimate bound value (not read as "unset"), and that both translation files carry a label and a description for it.
-- [x] 10.3 Implement the inactivity reset in `manager.py`: an `async_call_later` token owned by the manager, armed from `_consume_budget` after each counted send, cancelled and re-armed on every further counted send, so the window measures the time since the last induced command; the callback resets the consumed budget in place (consumed to zero, reason back to available), drops the token and does nothing else — it discards no candidate, sends nothing and records no trace entry. Cancel the token in `_rearm_on_command` (the gesture already restores the budget, and a stale token would cut the next period short), in `stop_listening` (the removal path the core drives, where a surviving callback would reach into a detached manager) and in `async_on_configuration_changed` **only when the effective period changed**, re-arming with the new delay from the current consumed state: `async_on_enabled_changed(True)` delegates to that method, so cancelling unconditionally would let a user postpone the restoration indefinitely by re-enabling the policy. Do not cancel on the switch being turned off — the period measures the absence of induced commands and a suspended policy induces none — which is what keeps the switch-off scenario true. Update the docstrings that still claim a gesture is the only restoration (`async_on_enabled_changed`, `_rearm_on_command`) and `BudgetState`'s comment if it repeats it.
+- [x] 10.3 Implement the inactivity reset in `manager.py`: an `async_call_later` token owned by the manager, armed from `_consume_budget` after each counted send, cancelled and re-armed on every further counted send, so the window measures the time since the last induced command (under per-demand counting the arm still happens on a counted send, so the window keeps measuring time since the last induced command — see 12.1); the callback resets the consumed budget in place (consumed to zero, reason back to available), drops the token and does nothing else — it discards no candidate, sends nothing and records no trace entry. Cancel the token in `_rearm_on_command` (the gesture already restores the budget, and a stale token would cut the next period short), in `stop_listening` (the removal path the core drives, where a surviving callback would reach into a detached manager) and in `async_on_configuration_changed` **only when the effective period changed**, re-arming with the new delay from the current consumed state: `async_on_enabled_changed(True)` delegates to that method, so cancelling unconditionally would let a user postpone the restoration indefinitely by re-enabling the policy. Do not cancel on the switch being turned off — the period measures the absence of induced commands and a suspended policy induces none — which is what keeps the switch-off scenario true. Update the docstrings that still claim a gesture is the only restoration (`async_on_enabled_changed`, `_rearm_on_command`) and `BudgetState`'s comment if it repeats it.
 - [x] 10.4 Prove the reset rules on the fake clock in `tests/test_policy.py`: the period elapsing restores the budget; a further induced send restarts it; a pending decision survives the reset and no command is sent; a user gesture restores the budget before the period, cancels the armed token and the next consumption follows the full period again; a period of `0` never restores it; turning the switch off and on again leaves the budget consumed but does not postpone the restoration; and editing a setting other than the period does not restart the window while editing the period itself re-arms it. Prove each of these by injecting the fault it forbids (an unconditional re-arm, a reset that also consumes the candidate, a timer surviving `stop_listening`, a cancel on re-enable, a token left armed across a gesture) and confirming the corresponding test fails.
 - [x] 10.5 Extend the store, WebSocket and manifest tests: `tests/test_config_store.py` asserts the exact key list and a test name counting "five" settings — rename it and add the sixth key in contract order; `tests/test_websocket.py` covers a round trip of the new key, its bound refusal and that all faults are reported at once; `tests/test_manifest.py` follows any count it repeats; `tests/test_readme.py` parses the new table row.
 - [x] 10.6 Mirror the field in the dashboard module: add `CONF_BUDGET_RESET_DELAY_SEC` to `CONFIG_KEYS` in `ui/src/keys.ts` after `max_induced_commands`, add its label and helper text to `ui/src/translations.ts` in both locales at parity, raise the budget default to `10` in both places it is written — `DEFAULT_VALUES` in `ui/src/keys.ts` and the `boundedNumber` fallback in `readScenarioValues` — and keep the period out of the drawing. Verify the card renders six fields in that order, that the drawn budget default matches `const.py`, and that two renderings differing only by the period are identical.
@@ -478,6 +478,20 @@ The flow asked a question with one answer: on a bare installation "add the defau
 - [ ] 11.8 Confirm on an authorized instance that a fresh install of the plugin shows the thermostat form on the second add, that the central configuration created first is the one the dashboard's central page edits, and that a dedicated entry saved from that page is seeded from it.
 
 Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc --noEmit`); `openspec validate` stays valid with only the pre-existing `follow-config-card` warning. The menu removal was proven by injecting the fault it forbids: re-introducing `async_show_menu` fails 3 tests, and removing the 11.3 guard fails 1. The bundle was committed unchanged — the version is part of the module URL, not of the module, so `0.1.3` rebuilding to the exact `0.1.2` digest on two consecutive builds is the correct outcome, and `EXPECTED_SHA256` needed no re-pin. Task 11.8, the fresh-install walk-through on an authorized instance, remains open for the same reason as 8.2.
+
+## 12. Budget counted per demand, not per induced command
+
+> Un thermostat à quatre sous-jacents épuisait un budget de dix en deux ou trois pressions
+> sur les flèches de consigne : `_consume_budget` débitait une unité par rapport de commande
+> envoyée, et une seule demande se ramifie en une commande par sous-jacent. Le budget existe
+> pour casser les boucles de commandes, et une boucle exige une décision fraîche par pas :
+> compter les décisions suffit, et ne dépend pas du nombre d'équipements. Cette section
+> corrige l'unité de compte posée par 4.10 et précise le ré-armement de 10.3.
+
+- [x] 12.1 Count the budget in demands in `manager.py`: replace the per-equipment tally `BudgetState.customers` with `counted_demands`, the set of demand identifiers already charged for the current budget period; in `_consume_budget`, debit a unit only for a `demand_id` not yet present and record it, so the reports of one demand are charged to a single unit whatever the number of equipments; count a report whose `demand_id` is `None` on its own, so an unattributable command is never free; clear the set wherever the counter is cleared (`_restore_budget_on_inactivity`, `_rearm_on_command`); keep the inactivity arm on a counted send, so the window still measures the time since the last induced command. Verify the invariant `len(counted_demands) <= consumed` on every path — the counter itself is not bounded by `maximum`, since a demand already in flight when the ceiling is reached still completes — and that no code path can charge a demand twice.
+- [x] 12.2 Prove the rule in `tests/test_policy.py` on the fake clock: a demand reaching four equipments consumes one unit while leaving nine demands admitted; a demand reaching ten equipments under a budget of one is executed whole and exhausted only afterwards; a second demand consumes a second unit; three demands reaching four equipments each consume three units; reports whose outcome is `ALREADY_IN_PLACE`, `BLOCKED`, `SHED` or `FAILED` consume nothing; a report with `demand_id=None` consumes one unit. Prove the regression is caught by injecting the fault this task forbids — restoring the per-report `consumed += 1` must make the four-equipment and the ten-equipment tests fail.
+- [x] 12.3 Rewrite the accepted limitation of `README.md` ("The budget can overshoot by the commands already in flight"): the overshoot is now bounded by the demands in flight, and the paragraph states explicitly that one demand reaching several equipments costs one unit, so the ceiling no longer depends on the number of underlyings.
+- [x] 12.4 Correct the wording that still counts commands: the helper text of `max_induced_commands` in `ui/src/translations.ts` and in both integration translation files states that a unit is an induced demand — one followed change — never a command per equipment; keep the label and both locales at parity and keep `README.md`'s settings table consistent.
 
 ## Workflow follow-up
 
@@ -633,3 +647,56 @@ Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc 
   donnent le digest `2a42a2c6…5479` déjà épinglé. Les deux fautes de la section
   ont été éprouvées par mutation (réintroduire `async_show_menu` fait échouer 3
   tests, retirer la garde de 11.3 en fait échouer 1).
+- **2026-12-04** — Révision du planning, hors implémentation (section 12 ajoutée,
+  4 tâches). Défaut constaté sur une installation réelle : `Budget épuisé` après
+  deux ou trois pressions sur les flèches de consigne d'un thermostat à quatre
+  sous-jacents. La cause est l'unité de compte, pas le plafond : `_consume_budget`
+  débitait une unité par rapport de commande envoyée, et une demande se ramifie en
+  une commande par sous-jacent, si bien qu'un geste coûtait quatre unités et qu'un
+  thermostat à dix sous-jacents aurait été coupé dès la première pression. Le
+  budget existe pour casser les boucles de commandes ; une boucle exige une
+  décision fraîche par pas, donc compter les demandes suffit et ne dépend plus du
+  nombre d'équipements. L'unité retenue est la demande, groupée par `demand_id`
+  (contrat de `vtherm_api` : « two commands produced by one demand share the
+  identifier ») ; `BudgetState.customers` devient `counted_demands`, borné par
+  `consumed`, et un rapport sans `demand_id` est débité seul pour que le comptage
+  pèche toujours du côté de la protection. Le principe « après l'envoi, jamais
+  avant » est conservé : une demande dont aucune commande n'est partie ne coûte
+  rien. `design.md` §4 perdait sa justification (« Accepted consequence … at most
+  `nb_underlyings - 1` ») et son alternative rejetée visait précisément le
+  pré-comptage ; les deux paragraphes sont réécrits, et §4a précise que la fenêtre
+  d'inactivité garde son sens. Un requirement ajouté dans `follow-policy` (six
+  scénarios), l'énoncé du budget reformulé, et le scénario « Counting happens
+  after the send » corrigé — il disait « one unit … for that report », ce qui était
+  littéralement le défaut. Propositions EN/FR mises à jour sur l'unité de compte.
+  `openspec validate` reste valide avec le seul avertissement pré-existant de
+  `follow-config-card`. Le code n'est pas corrigé par cette révision : 12.1 à 12.4
+  sont alors laissées ouvertes, et sont livrées par l'entrée suivante.
+- **2026-12-04** — Section 12 implémentée et vérifiée (75/77 tâches ; 8.2 et 11.8
+  restent ouvertes par construction, elles exigent une instance HA réelle). 12.1 :
+  `BudgetState.counted_demands` remplace `customers`, `_consume_budget` débite une
+  unité au premier rapport non encore compté d'une demande et rend la main sans
+  rien débiter ensuite, `_demand_key` fabrique une clé de repli pour un rapport
+  sans `demand_id`, et les deux chemins de remise à zéro vident l'ensemble. 12.2 :
+  sept tests ajoutés, dont les quatre équipements, les dix équipements sous un
+  budget de un, le rapport sans identifiant et le taux d'épuisement indépendant du
+  nombre d'équipements. **Défaut de plan corrigé en cours de route** : l'invariant
+  `len(counted_demands) <= maximum` demandé par 12.1 est faux, car le README
+  accepte explicitement que `consumed` dépasse `maximum` des demandes déjà en vol
+  (mesuré : 5 demandes pour un plafond de 2). L'invariant retenu est
+  `len(counted_demands) <= consumed`, corrigé à l'identique dans la docstring,
+  `design.md` §4 et la présente tâche 12.1 ; le test correspondant affirme
+  désormais le dépassement documenté au lieu de le nier. Preuve par mutation : en
+  rétablissant `consumed += 1` par rapport, quatre des nouveaux tests échouent
+  (76 verts -> 72 verts, 4 rouges), puis le code restauré repasse à 76 verts. 12.4
+  : texte d'aide de `max_induced_commands` réécrit dans les deux locales de
+  `ui/src/translations.ts` et dans les deux fichiers `translations/`, et ligne du
+  tableau de `README.md` alignée ; le libellé est conservé comme demandé. Le
+  vocabulaire du tableau de bord évite `underlying`, terme réservé au bloc core par
+  `tests/test_trace.py` : l'aide dit « however many equipments it drives » /
+  « quel que soit le nombre d'équipements qu'il pilote », et l'unité déclarée
+  reste `commands` pour ne pas désynchroniser `const.py` de son test de README.
+  Le bundle a été reconstruit (empreinte `60b460b9…eb8fdb`, deux builds
+  identiques) et `EXPECTED_SHA256` mis à jour. Suite complète : 292 tests Python
+  verts, 105 tests UI verts, `tsc --noEmit` propre, `openspec validate` valide
+  avec le seul avertissement pré-existant de `follow-config-card`.

@@ -919,8 +919,14 @@ def _report(
     origin: str = DEMAND_ORIGIN,
     outcome: UnderlyingCommandOutcome = UnderlyingCommandOutcome.SENT,
     equipment: str = "climate.device",
+    demand_id: str | None = "demand-1",
 ) -> UnderlyingCommandReport:
-    """Build one command report of the contract."""
+    """Build one command report of the contract.
+
+    ``demand_id`` defaults to one demand: two reports built without overriding it
+    describe two commands of the same demand, so they are charged to one unit.
+    Pass a distinct identifier to describe another demand.
+    """
     return UnderlyingCommandReport(
         climate_entity_id=equipment,
         kind=UnderlyingCommandKind.TARGET_TEMPERATURE,
@@ -929,7 +935,7 @@ def _report(
         origin=origin,
         outcome=outcome,
         is_deferred=False,
-        demand_id="demand-1",
+        demand_id=demand_id,
         monotonic=0.0,
     )
 
@@ -1124,7 +1130,7 @@ async def test_the_period_restores_the_budget(policy: Any) -> None:
 
     assert manager.budget.consumed == 0
     assert manager.budget.exhausted is False
-    assert manager.budget.customers == {}
+    assert manager.budget.counted_demands == set()
 
 
 async def test_the_period_bounds_the_next_change_again(policy: Any) -> None:
@@ -1154,7 +1160,7 @@ async def test_further_commands_postpone_the_period(policy: Any) -> None:
     first = _arm_budget_reset(manager)
     assert first["cancelled"] is False
 
-    await manager.async_on_underlying_command_sent(_report())
+    await manager.async_on_underlying_command_sent(_report(demand_id="demand-2"))
 
     assert first["cancelled"] is True, "the previous window was left armed"
     armed = [r for r in _scheduled(manager.hass) if r["delay"] == 300]
@@ -1325,7 +1331,9 @@ async def test_a_budget_of_ten_allows_ten_commands(policy: Any) -> None:
     assert manager.budget.maximum == DEFAULT_OPTIONS[CONF_MAX_INDUCED_COMMANDS] == 10
 
     for _ in range(10):
-        await manager.async_on_underlying_command_sent(_report())
+        await manager.async_on_underlying_command_sent(
+            _report(demand_id=f"demand-{_}")
+        )
 
     assert manager.budget.exhausted is True
     assert manager.budget.consumed == 10
@@ -1424,6 +1432,131 @@ async def test_a_switch_off_takes_no_decision(policy: Any) -> None:
     assert manager.pending is None
     assert manager.last_decision["verdict"] == VERDICT_DISABLED
     assert thermostat.demands == []
+
+
+# ---------------------------------------------------------------------------
+# 12.2 — the budget counts demands, not the commands a demand sends
+# ---------------------------------------------------------------------------
+
+
+async def test_one_demand_over_four_equipments_consumes_one_unit(policy: Any) -> None:
+    """A thermostat over four underlyings spends one unit per followed change."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 10})
+
+    for equipment in (
+        "climate.underlying_4_1",
+        "climate.underlying_4_2",
+        "climate.underlying_4_3",
+        "climate.underlying_4_4",
+    ):
+        await manager.async_on_underlying_command_sent(
+            _report(equipment=equipment, demand_id="demand-1")
+        )
+
+    assert manager.budget.consumed == 1, "one demand was charged per equipment"
+    assert manager.budget.exhausted is False
+    # Nine further demands are still admitted: the ceiling did not move.
+    assert manager.budget.maximum - manager.budget.consumed == 9
+
+
+async def test_a_demand_reaching_ten_equipments_is_executed_whole(
+    policy: Any,
+) -> None:
+    """A budget of one does not truncate a demand that reaches ten equipments."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 1})
+
+    for index in range(10):
+        await manager.async_on_underlying_command_sent(
+            _report(equipment=f"climate.underlying_10_{index}", demand_id="demand-1")
+        )
+        # The whole demand is executed: exhaustion never reduces the fan-out.
+        assert manager.budget.consumed == 1
+
+    assert manager.budget.exhausted is True, "the budget was not spent afterwards"
+
+
+async def test_each_further_demand_consumes_its_own_unit(policy: Any) -> None:
+    """Charging one demand once must not make the next demand free."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 10})
+
+    await manager.async_on_underlying_command_sent(_report(demand_id="demand-1"))
+    await manager.async_on_underlying_command_sent(_report(demand_id="demand-2"))
+
+    assert manager.budget.consumed == 2
+
+
+async def test_the_rate_of_exhaustion_ignores_the_number_of_equipments(
+    policy: Any,
+) -> None:
+    """Three followed changes cost three units, over four equipments or one."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 10})
+
+    for demand in range(1, 4):
+        for equipment in (
+            f"climate.underlying_4_{demand}_1",
+            f"climate.underlying_4_{demand}_2",
+            f"climate.underlying_4_{demand}_3",
+            f"climate.underlying_4_{demand}_4",
+        ):
+            await manager.async_on_underlying_command_sent(
+                _report(equipment=equipment, demand_id=f"demand-{demand}")
+            )
+
+    assert manager.budget.consumed == 3
+    assert manager.budget.maximum - manager.budget.consumed == 7
+
+
+async def test_a_report_without_a_demand_identifier_is_charged_alone(
+    policy: Any,
+) -> None:
+    """An unattributable command errs towards protection, never towards free."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 10})
+
+    await manager.async_on_underlying_command_sent(
+        _report(equipment="climate.a", demand_id=None)
+    )
+    await manager.async_on_underlying_command_sent(
+        _report(equipment="climate.b", demand_id=None)
+    )
+
+    assert manager.budget.consumed == 2, "unidentified commands were merged"
+
+
+async def test_the_charged_demands_stay_bounded_by_the_counter(policy: Any) -> None:
+    """The invariant ``len(counted_demands) <= consumed`` holds on every path."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 2})
+
+    for demand in range(1, 6):
+        for equipment in ("climate.a", "climate.b", "climate.c"):
+            await manager.async_on_underlying_command_sent(
+                _report(equipment=equipment, demand_id=f"demand-{demand}")
+            )
+        assert len(manager.budget.counted_demands) <= manager.budget.consumed
+
+    # Each demand was charged exactly once, whatever its three equipments: the
+    # set and the counter agree, which is what makes the set safe to clear.
+    assert len(manager.budget.counted_demands) == 5
+    assert manager.budget.consumed == 5
+    # The overshoot of the README: three demands were already in flight when the
+    # ceiling of two was reached, and a demand past the ceiling still completes.
+    assert manager.budget.consumed > manager.budget.maximum
+    assert manager.budget.exhausted is True
+
+
+async def test_a_new_demand_is_counted_again_after_the_period(policy: Any) -> None:
+    """The reset drops the charged set, so the next demand is not mistaken for it."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 1, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report(demand_id="demand-1"))
+    assert manager.budget.exhausted is True
+
+    _arm_budget_reset(manager)["action"](None)
+    assert manager.budget.counted_demands == set()
+
+    await manager.async_on_underlying_command_sent(_report(demand_id="demand-1"))
+    assert manager.budget.consumed == 1, "the same identifier was still charged"
+    assert manager.budget.exhausted is True
 
 
 def test_every_verdict_used_by_the_policy_is_declared() -> None:

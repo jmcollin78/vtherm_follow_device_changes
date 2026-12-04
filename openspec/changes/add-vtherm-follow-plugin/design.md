@@ -121,13 +121,35 @@ many commands were actually dispatched. The plugin counts on
 `InterfaceUnderlyingCommandSentHook`, so a refused or unsent command costs nothing, and a
 candidate is admitted while `consumed < max_induced_commands`.
 
-Accepted consequence: when a single demand fans out to several equipments, the budget can be
-exceeded by at most `nb_underlyings - 1` in one step. There is no unbounded loop, because each
-admission still requires a fresh observation and each send consumes at least one unit.
+The unit counted is the **demand**, not the command it produces. One demand consumes at most one
+unit, and the reports describing its commands are charged to it through `demand_id` — the core
+documents that "two commands produced by one demand share the identifier". A thermostat over four
+underlyings therefore spends one unit per followed change, not four.
 
-Alternative rejected: pre-counting on demand submission. It would refuse legitimate
-single-command demands in multi-equipment setups, where one demand is legitimately followed by
-`nb_underlyings` sends.
+This is not a relaxation of the ceiling but a correction of its unit. The budget exists to break
+command loops, and a loop needs a fresh admitted demand per step: counting demands already bounds
+it, while counting fan-out made the ceiling depend on the topology of the installation instead of
+on the risk. The observed defect of the per-command count: four underlyings, the default of ten,
+and "Budget épuisé" after three presses on the setpoint arrows. A ten-underlying thermostat would
+have been cut short after a single press.
+
+`BudgetState.customers`, a per-equipment tally, becomes `counted_demands`, the demand identifiers
+already charged for the current budget period. The invariant is
+`len(counted_demands) <= consumed`, so the set never outgrows the counter, and every path that
+clears the counter clears the set with it. The counter is deliberately *not* bounded by `maximum`:
+the accepted overshoot above means a demand already in flight when the ceiling is reached still
+completes and is still charged. A report whose `demand_id` is `None`
+cannot be attributed to a demand of the plugin, so it is counted on its own: an unidentified
+command errs towards loop protection, never towards a free command.
+
+Alternative rejected: counting every induced command, one unit per send. It charges the
+installation's fan-out to the user's gesture, and makes the protection fire on wide thermostats
+that are not looping at all.
+
+Alternative rejected: pre-counting on demand submission. A demand the core refuses would consume
+a unit that no command ever repaid, and the same demand would be counted twice once its first
+command is sent. Counting after the send, on the demand identifier, keeps both properties: nothing
+refused is paid for, and nothing sent is free.
 
 Rearm point: `InterfaceExternalCommandHook` with `source == user` resets the consumed budget and
 drops the pending candidate. Internal operations are ignored — a valve recalibration must not
@@ -146,7 +168,10 @@ The timer is an `async_call_later` token held by the manager, in the same shape 
 token: armed from `_consume_budget` right after a unit is consumed, cancelled and re-armed on
 every further counted send, so the window always measures the time since the last command the
 policy actually induced. An unsent or refused command consumes nothing and therefore does not
-arm it either.
+arm it either. The period keeps its meaning under per-demand counting: a demand whose commands
+were all sent re-arms it on its first counted report, and the later reports of that same demand,
+already charged to the same unit, change nothing — the window still ends five minutes after the
+last command actually induced.
 
 When it fires, the callback resets `BudgetState` in place (consumed back to zero, reason back to
 available) and does nothing else: it consumes no pending candidate, sends no command, publishes

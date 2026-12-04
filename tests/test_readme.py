@@ -208,18 +208,24 @@ def test_documented_defaults_match_the_declaration() -> None:
 
 
 def test_the_limitations_the_spec_accepts_are_documented() -> None:
-    """Both accepted limitations are explained, not merely mentioned.
+    """Every accepted limitation is explained, not merely mentioned.
 
-    The two are the budget overshoot and the recalibration blind window. They are
-    the two behaviours a user is most likely to report as a bug, so the README has
-    to explain *why* they happen, not just name them.
+    They are the budget overshoot, the budget's unit of account, the reset period
+    and the recalibration blind window. They are the behaviours a user is most
+    likely to report as a bug, so the README has to explain *why* they happen, not
+    just name them.
     """
     text = _readme().lower()
     assert "overshoot" in text, "the budget overshoot limitation is not documented"
     assert "recalibration" in text, "the recalibration blind window is not documented"
+    assert "counts demands" in text, "the budget's unit of account is not documented"
+    assert "bounds a burst" in text, "the reset period limitation is not documented"
     # A single word is not an explanation: the section must say what the user
     # loses, otherwise it reads as an excuse rather than a limitation.
     assert "in flight" in text, "the overshoot is named but not explained"
+    assert "however many equipments" in text, (
+        "the one-unit-per-demand rule is named but not explained"
+    )
 
 
 def test_the_transition_instruction_names_the_core_entity() -> None:

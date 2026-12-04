@@ -267,11 +267,11 @@ the thermostat SHALL NOT be counted.
 - **WHEN** an admissible change arrives
 - **THEN** no command is induced
 
-#### Scenario: An unconfigured budget allows ten commands
+#### Scenario: An unconfigured budget allows ten demands
 
 - **GIVEN** a thermostat whose budget was never configured, so the built-in default applies
 - **WHEN** admissible changes arrive in a row
-- **THEN** ten commands are induced
+- **THEN** ten demands are induced
 - **AND** the eleventh is reported as beyond the budget
 
 #### Scenario: Ordinary commands are not counted
@@ -282,10 +282,59 @@ the thermostat SHALL NOT be counted.
 
 #### Scenario: Counting happens after the send
 
-- **GIVEN** a command induced by the policy
-- **WHEN** the thermostat reports that the command was sent
-- **THEN** one unit of the budget is consumed for that report
-- **AND** a command that was not sent does not consume a unit
+- **GIVEN** a demand submitted by the policy
+- **WHEN** the thermostat reports that a command of that demand was sent
+- **THEN** one unit of the budget is consumed for that demand
+- **AND** a demand whose commands were all left unsent consumes no unit
+
+### Requirement: One demand consumes one unit of the budget
+
+The budget SHALL be counted in induced demands, not in the commands a demand produces: a demand
+SHALL consume at most one unit, however many equipments it reaches, and every report describing
+one of its commands SHALL be charged to that unit. A thermostat driving several equipments SHALL
+therefore exhaust its budget at the same rate as a thermostat driving one. The rule SHALL NOT
+weaken the protection, since a loop still requires a fresh admitted demand per step.
+
+#### Scenario: A demand reaching four equipments consumes one unit
+
+- **GIVEN** a thermostat driving four equipments and a configured budget of ten
+- **WHEN** one adopted change produces a demand and the four equipments each report a sent command
+- **THEN** one unit of the budget is consumed
+- **AND** nine further demands are still admitted
+
+#### Scenario: A demand reaching ten equipments consumes one unit
+
+- **GIVEN** a thermostat driving ten equipments and a configured budget of one
+- **WHEN** one adopted change produces a demand and every equipment reports a sent command
+- **THEN** the whole demand is executed
+- **AND** the budget is reported as exhausted only afterwards
+
+#### Scenario: Each further demand consumes its own unit
+
+- **GIVEN** a demand whose commands were all sent, so one unit is consumed
+- **WHEN** a second adopted change produces a second demand
+- **THEN** a second unit is consumed
+
+#### Scenario: A demand whose commands were not sent consumes no unit
+
+- **GIVEN** a demand the core refused, blocked, shed or found already in place
+- **WHEN** its reports carry an outcome other than sent
+- **THEN** the budget is unchanged
+
+#### Scenario: A report without a demand identifier is counted on its own
+
+- **GIVEN** a sent command whose report carries no demand identifier, so the policy cannot
+  attribute it to a demand it submitted
+- **WHEN** that report arrives
+- **THEN** it consumes one unit
+- **AND** the counting errs towards loop protection, never towards a free command
+
+#### Scenario: The rate of exhaustion does not depend on the number of equipments
+
+- **GIVEN** a thermostat driving four equipments and a configured budget of ten
+- **WHEN** three adopted changes are followed in a row, each reaching all four equipments
+- **THEN** three units are consumed
+- **AND** seven further demands are still admitted
 
 ### Requirement: The budget is restored after a period without induced command
 

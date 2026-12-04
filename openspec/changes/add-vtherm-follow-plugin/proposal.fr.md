@@ -71,7 +71,8 @@ WebSocket :
 | `restart_candidate_on_duplicate` | doublon ignoré silencieusement | false  | —                                       |
 
 Deux valeurs par défaut s'écartent volontairement de celles codées en dur par le core, parce
-que le budget de 3 commandes induites s'est révélé trop restrictif en pratique :
+que le budget de 3 commandes induites s'est révélé trop restrictif en pratique — et parce qu'il
+comptait la mauvaise unité :
 
 - le budget par défaut est **10** au lieu de 3, afin qu'une session de suivi ordinaire — quelques
   corrections successives de consigne sur un équipement qui réagit avec retard — ne soit pas
@@ -81,6 +82,14 @@ que le budget de 3 commandes induites s'est révélé trop restrictif en pratiqu
   nouveau geste utilisateur. Un thermostat que l'utilisateur n'a pas touché depuis cinq minutes
   n'est pas dans une boucle : garder le budget consommé ne protège de rien et désactive
   silencieusement la fonction pour le reste de la journée.
+
+L'unité comptée est la **demande induite**, et non la commande qu'une demande produit. Une
+demande qui atteint plusieurs équipements coûte une seule unité, de sorte que le budget borne les
+décisions prises par la politique et non la topologie de l'installation. La distinction se voit
+sur une installation réelle : en comptant les commandes, un thermostat à quatre sous-jacents
+dépensait quatre unités par changement suivi et affichait « Budget épuisé » après trois pressions
+sur les flèches de consigne, avec un défaut de dix ; un thermostat à dix sous-jacents aurait été
+coupé dès la première pression.
 
 La remise à zéro ne restaure que le budget : elle ne jette aucune décision en attente, elle n'est
 pas déclenchée par les commandes de l'utilisateur, et un délai de 0 rétablit le comportement du

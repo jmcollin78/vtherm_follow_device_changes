@@ -152,7 +152,16 @@ class BudgetState:
     consumed: int = 0
     maximum: int = 0
     reason: str = BUDGET_REASON_AVAILABLE
-    customers: dict[str, int] = field(default_factory=dict)
+    counted_demands: set[str] = field(default_factory=set)
+    """Demand identifiers already charged for the current budget period.
+
+    The unit of the budget is the demand, not the command it produces: one demand
+    consuming one unit however many equipments it reaches. The invariant is
+    ``len(counted_demands) <= consumed``, so the set never outgrows the counter
+    and dies with it. ``consumed`` may pass ``maximum`` by the demands already in
+    flight when the ceiling is reached — the accepted overshoot of the README —
+    but no new demand is admitted afterwards.
+    """
 
     @property
     def exhausted(self) -> bool:
@@ -470,7 +479,7 @@ class FollowManager:
         decided — time simply passed.
         """
         self._budget.consumed = 0
-        self._budget.customers.clear()
+        self._budget.counted_demands.clear()
         self._budget.reason = BUDGET_REASON_AVAILABLE
         _LOGGER.debug(
             "%s - follow budget restored after a period without an induced command",
@@ -1062,13 +1071,16 @@ class FollowManager:
     async def async_on_underlying_command_sent(
         self, report: UnderlyingCommandReport
     ) -> None:
-        """Consume one unit of the budget for a command this policy induced.
+        """Consume one unit of the budget for a demand this policy induced.
 
         Counting happens after the send, because that is the only moment the
         plugin learns a command really left: a command the core refused, blocked
         or found already in place costs nothing. A command of the thermostat that
         this policy did not induce produces no report with our origin, so it is
         never counted.
+
+        The unit is the demand, not the command: a demand reaching several
+        equipments consumes one unit, charged to its first sent command.
         """
         try:
             self._consume_budget(report)
@@ -1079,16 +1091,34 @@ class FollowManager:
             )
 
     def _consume_budget(self, report: UnderlyingCommandReport) -> None:
-        """Debit one unit when the report describes a command this policy induced."""
+        """Debit one unit per demand, not per induced command.
+
+        The budget exists to break command loops, and a loop needs a fresh
+        admitted demand per step: counting demands already bounds it, while
+        counting their fan-out made the ceiling depend on the topology of the
+        installation instead of on the risk. Every report describing a command of
+        one demand is therefore charged to that demand's single unit, through the
+        ``demand_id`` the core echoes in each report.
+        """
         if str(getattr(report, "origin", "")) != DEMAND_ORIGIN:
             return
         if report.outcome is not UnderlyingCommandOutcome.SENT:
             return
 
+        key = self._demand_key(report)
+        if key in self._budget.counted_demands:
+            # A second equipment — or a later report — of an already charged
+            # demand: the unit was spent when its first command left.
+            _LOGGER.debug(
+                "%s - follow budget unchanged for %s: demand %s already charged",
+                self._thermostat,
+                report.climate_entity_id,
+                key,
+            )
+            return
+
+        self._budget.counted_demands.add(key)
         self._budget.consumed += 1
-        self._budget.customers[report.climate_entity_id] = (
-            self._budget.customers.get(report.climate_entity_id, 0) + 1
-        )
         self._rearm_budget_reset()
 
         if self._budget.maximum <= 0 or self._budget.consumed >= self._budget.maximum:
@@ -1100,12 +1130,26 @@ class FollowManager:
             self._budget.reason = BUDGET_REASON_AVAILABLE
 
         _LOGGER.debug(
-            "%s - follow budget %s/%s for %s",
+            "%s - follow budget %s/%s for %s (demand %s)",
             self._thermostat,
             self._budget.consumed,
             self._budget.maximum,
             report.climate_entity_id,
+            key,
         )
+
+    @staticmethod
+    def _demand_key(report: UnderlyingCommandReport) -> str:
+        """Return the budget key of a report, one key per demand.
+
+        A report without a demand identifier cannot be attributed to a demand this
+        policy submitted, so it is charged on its own: counting errs towards loop
+        protection, never towards a free command.
+        """
+        demand_id = getattr(report, "demand_id", None)
+        if demand_id is None:
+            return f"<unattributed:{report.climate_entity_id}:{id(report)}>"
+        return str(demand_id)
 
     # ------------------------------------------------------------------
     # Intention rearming
@@ -1140,7 +1184,7 @@ class FollowManager:
         # would fire inside the next period and cut it short.
         self._cancel_budget_reset()
         self._budget.consumed = 0
-        self._budget.customers.clear()
+        self._budget.counted_demands.clear()
         self._budget.reason = BUDGET_REASON_REARMED
         _LOGGER.debug("%s - follow policy rearmed by %s", self._thermostat, info.kind)
 
