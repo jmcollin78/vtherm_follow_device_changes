@@ -25,6 +25,7 @@ import {
     ATTR_WS_THERMOSTAT,
     ATTR_WS_VALUES,
     CONF_AMBIGUITY_STEP_RATIO,
+    CONF_BUDGET_RESET_DELAY_SEC,
     CONF_CANDIDATE_DELAY_SEC,
     CONF_MAX_INDUCED_COMMANDS,
     CONF_OFF_SETTLE_DELAY_SEC,
@@ -44,7 +45,7 @@ import "../src/config-card.js";
 
 const THERMOSTAT = "vtherm-entry-living-room";
 
-/** The five declared fields, as the server describes them. */
+/** The six declared fields, as the server describes them. */
 const FIELDS = [
     { key: CONF_CANDIDATE_DELAY_SEC, kind: KIND_INTEGER, min: 1, max: 30, step: 1, unit: "s" },
     {
@@ -64,6 +65,14 @@ const FIELDS = [
         unit: "commands",
     },
     {
+        key: CONF_BUDGET_RESET_DELAY_SEC,
+        kind: KIND_INTEGER,
+        min: 0,
+        max: 3600,
+        step: 1,
+        unit: "s",
+    },
+    {
         key: CONF_AMBIGUITY_STEP_RATIO,
         kind: KIND_INTEGER,
         min: 0,
@@ -79,6 +88,7 @@ const VALUES = {
     [CONF_CANDIDATE_DELAY_SEC]: 10,
     [CONF_OFF_SETTLE_DELAY_SEC]: 15,
     [CONF_MAX_INDUCED_COMMANDS]: 1,
+    [CONF_BUDGET_RESET_DELAY_SEC]: 300,
     [CONF_AMBIGUITY_STEP_RATIO]: 1,
     [CONF_RESTART_CANDIDATE_ON_DUPLICATE]: true,
 };
@@ -246,10 +256,10 @@ describe("loading", () => {
         const selector = shadowOf(card).querySelector(`[data-field="${CONF_CANDIDATE_DELAY_SEC}"] ha-selector`);
         expect(selector).toHaveProperty("value", 14);
     });
-    it("draws the five declared fields once the server answered", async () => {
+    it("draws the six declared fields once the server answered", async () => {
         const { card } = await mountCard();
         const drawn = shadowOf(card).querySelectorAll("[data-field]");
-        expect(drawn).toHaveLength(5);
+        expect(drawn).toHaveLength(6);
     });
 
     describe("thermostat scope", () => {
@@ -351,7 +361,7 @@ describe("loading", () => {
             await settle(card);
 
             expect(recorder.messages).toHaveLength(2);
-            expect(shadowOf(card).querySelectorAll("[data-field]")).toHaveLength(5);
+            expect(shadowOf(card).querySelectorAll("[data-field]")).toHaveLength(6);
             card.remove();
         } finally {
             vi.useRealTimers();
@@ -382,6 +392,28 @@ describe("the draft", () => {
         expect(after).toBeGreaterThan(before);
         // The drawing is a pure function of the draft: nothing was asked.
         expect(recorder.messages.filter((m) => m.type === WS_SAVE_CONFIG)).toHaveLength(0);
+    });
+
+    it("draws the inactivity period without touching the drawing", async () => {
+        const { card } = await mountCard();
+        // The label lives on the selector, so the field's presence is the proof
+        // that the sixth declared setting is drawn like the other five.
+        expect(
+            shadowOf(card).querySelector(`[data-field="${CONF_BUDGET_RESET_DELAY_SEC}"]`),
+        ).not.toBeNull();
+        expect(shadowOf(card).textContent).toContain(
+            en[`field.${CONF_BUDGET_RESET_DELAY_SEC}.helper`],
+        );
+        const before = shadowOf(card).querySelectorAll("[data-command]").length;
+        const verdicts = shadowOf(card).querySelectorAll("[data-verdict]").length;
+
+        await setField(card, CONF_BUDGET_RESET_DELAY_SEC, 30);
+
+        // The setting is editable and dirties the card, but it moves no command:
+        // it is a restoration period, not a knob of the scenario.
+        expect(card.getAttribute("data-dirty")).toBe("true");
+        expect(shadowOf(card).querySelectorAll("[data-command]").length).toBe(before);
+        expect(shadowOf(card).querySelectorAll("[data-verdict]").length).toBe(verdicts);
     });
 });
 
@@ -662,7 +694,7 @@ describe("the props the dashboard injects", () => {
 
     it("still draws the fields once they are injected", async () => {
         const { card } = await mountInjected();
-        expect(shadowOf(card).querySelectorAll("[data-field]")).toHaveLength(5);
+        expect(shadowOf(card).querySelectorAll("[data-field]")).toHaveLength(6);
         // The drawing is the part of the render that reads the values, so its
         // presence is what proves the injected `values` property did not
         // replace a method of the card.

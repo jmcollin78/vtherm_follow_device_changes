@@ -3,7 +3,7 @@
  *
  * The scenario is the arithmetic the drawing renders, so it is tested without a
  * DOM: what a report becomes under a set of values, and — the requirement that
- * makes the drawing worth anything — that each of the five fields actually moves
+ * makes the drawing worth anything — that each of the five drawn fields moves
  * an outcome. A test per field is the only way to be sure the card reacts for the
  * right reason rather than because something else changed.
  */
@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import {
     CONF_AMBIGUITY_STEP_RATIO,
+    CONF_BUDGET_RESET_DELAY_SEC,
     CONF_CANDIDATE_DELAY_SEC,
     CONF_MAX_INDUCED_COMMANDS,
     CONF_OFF_SETTLE_DELAY_SEC,
@@ -38,6 +39,11 @@ function builtIn(overrides: Partial<ScenarioValues> = {}): ScenarioValues {
         restartOnDuplicate: DEFAULT_VALUES[CONF_RESTART_CANDIDATE_ON_DUPLICATE] as boolean,
         ...overrides,
     };
+}
+
+/** A complete draft, by config key, holding the built-in values. */
+function defaults(): Record<string, unknown> {
+    return { ...DEFAULT_VALUES };
 }
 
 /** The verdicts of a scenario, in report order. */
@@ -276,5 +282,23 @@ describe("bounded values", () => {
         });
         expect(view.scenario.reports.length).toBeGreaterThan(0);
         expect(view.examples.length).toBeGreaterThanOrEqual(4);
+    });
+
+    it("falls back to the declared default of ten commands", () => {
+        const { values } = readScenarioValues({});
+        expect(values.maxInducedCommands).toBe(DEFAULT_VALUES[CONF_MAX_INDUCED_COMMANDS]);
+        expect(values.maxInducedCommands).toBe(10);
+    });
+
+    it("leaves the drawing unchanged when the inactivity period changes", () => {
+        const withPeriod = computeScenario({
+            ...defaults(),
+            [CONF_BUDGET_RESET_DELAY_SEC]: 30,
+        });
+        const withoutPeriod = computeScenario({ ...defaults() });
+        // The period is a setting, not a knob of the drawing: it must not move a
+        // single command, verdict or example.
+        expect(withPeriod.scenario).toEqual(withoutPeriod.scenario);
+        expect(withPeriod.examples).toEqual(withoutPeriod.examples);
     });
 });

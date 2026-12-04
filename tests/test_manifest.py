@@ -101,7 +101,7 @@ def test_manifest_required_fields() -> None:
     assert manifest["domain"] == "vtherm_follow_device_changes"
     assert manifest["name"] == "VTherm Follow Device Changes"
     assert manifest["codeowners"] == ["@jmcollin78"]
-    assert manifest["version"] == "0.1.1"
+    assert manifest["version"] == "0.1.2"
     assert manifest["config_flow"] is True
     assert manifest["integration_type"] == "service"
     assert manifest["iot_class"] == "calculated"

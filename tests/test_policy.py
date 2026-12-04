@@ -39,10 +39,12 @@ from vtherm_api import (
 from custom_components.vtherm_follow_device_changes import factory, registry
 from custom_components.vtherm_follow_device_changes.const import (
     CONF_AMBIGUITY_STEP_RATIO,
+    CONF_BUDGET_RESET_DELAY_SEC,
     CONF_CANDIDATE_DELAY_SEC,
     CONF_MAX_INDUCED_COMMANDS,
     CONF_OFF_SETTLE_DELAY_SEC,
     CONF_RESTART_CANDIDATE_ON_DUPLICATE,
+    DEFAULT_OPTIONS,
     DEMAND_ORIGIN,
     DOMAIN,
     VERDICT_AMBIGUOUS,
@@ -1090,6 +1092,243 @@ async def test_the_switch_does_not_restore_the_budget(policy: Any) -> None:
     await manager.async_on_enabled_changed(True)
 
     assert manager.budget.consumed == 1, "the switch restored the budget"
+
+
+# ---------------------------------------------------------------------------
+# 10.4 — the inactivity reset of the budget
+# ---------------------------------------------------------------------------
+
+
+def _arm_budget_reset(manager: FollowManager, delay: int = 300) -> dict[str, Any]:
+    """Return the budget-reset timer the last induced command armed.
+
+    The timer is identified by its delay, which is the configured period: the
+    debounce timer of a pending candidate is the only other one, and the default
+    period is far longer than the debounce ceiling.
+    """
+    armed = [r for r in _scheduled(manager.hass) if r["delay"] == delay]
+    assert armed, "no budget-reset timer was armed"
+    return armed[-1]
+
+
+async def test_the_period_restores_the_budget(policy: Any) -> None:
+    """A period without an induced command gives the budget back."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 1, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    assert manager.budget.exhausted is True
+
+    timer = _arm_budget_reset(manager)
+    timer["action"](None)
+
+    assert manager.budget.consumed == 0
+    assert manager.budget.exhausted is False
+    assert manager.budget.customers == {}
+
+
+async def test_the_period_bounds_the_next_change_again(policy: Any) -> None:
+    """The reset makes the next admissible change followable, not forever free."""
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 1, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    assert manager.pending is None, "an exhausted budget let a candidate through"
+
+    await manager.async_on_underlying_command_sent(_report())  # reuse the timer
+    _arm_budget_reset(manager)["action"](None)
+
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    assert manager.pending is not None
+    await _fire(manager.hass)
+    assert len(thermostat.demands) >= 1
+
+
+async def test_further_commands_postpone_the_period(policy: Any) -> None:
+    """The window measures the time since the last induced command."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 5, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    first = _arm_budget_reset(manager)
+    assert first["cancelled"] is False
+
+    await manager.async_on_underlying_command_sent(_report())
+
+    assert first["cancelled"] is True, "the previous window was left armed"
+    armed = [r for r in _scheduled(manager.hass) if r["delay"] == 300]
+    live = [r for r in armed if not r["cancelled"]]
+    assert len(live) == 1, f"expected exactly one armed window, got {len(live)}"
+
+
+async def test_a_pending_decision_survives_the_reset(policy: Any) -> None:
+    """The reset only ever touches the budget counters."""
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    await manager.async_on_underlying_observed(_observation(new_value=21.0))
+    assert manager.pending is not None
+    before = manager.last_decision
+
+    _arm_budget_reset(manager)["action"](None)
+
+    assert manager.pending is not None, "the reset dropped the pending decision"
+    assert manager.last_decision == before, "the reset recorded a verdict"
+    assert thermostat.demands == [], "the reset sent a command"
+
+
+async def test_a_user_gesture_cancels_the_armed_window(policy: Any) -> None:
+    """A stale window firing inside the next period would cut it short."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 2, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    timer = _arm_budget_reset(manager)
+
+    await manager.async_on_external_command(
+        ExternalCommandInfo(
+            kind=ExternalCommandKind.TEMPERATURE,
+            source=ExternalCommandSource.USER,
+            origin=None,
+            intention_revision=2,
+            monotonic=0.0,
+        )
+    )
+
+    assert timer["cancelled"] is True, "the gesture left the window armed"
+    assert manager.budget.consumed == 0
+
+    # The next consumed budget is restored by a full period again.
+    await manager.async_on_underlying_command_sent(_report())
+    armed = [r for r in _scheduled(manager.hass) if r["delay"] == 300]
+    live = [r for r in armed if not r["cancelled"]]
+    assert len(live) == 1, "the next period was not armed from scratch"
+
+
+async def test_a_zero_period_disables_the_reset(policy: Any) -> None:
+    """Zero restores the core's behaviour: only a gesture gives the budget back."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 1, CONF_BUDGET_RESET_DELAY_SEC: 0})
+    await manager.async_on_underlying_command_sent(_report())
+
+    assert manager._budget_reset_cancel is None  # pylint: disable=protected-access
+    assert [r for r in _scheduled(manager.hass) if r["delay"] == 0] == []
+    assert manager.budget.consumed == 1
+
+
+async def test_the_switch_off_does_not_postpone_the_period(policy: Any) -> None:
+    """A suspended policy induces nothing, so time keeps running."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 1, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    timer = _arm_budget_reset(manager)
+    assert manager.budget.consumed == 1
+
+    await manager.async_on_enabled_changed(False)
+    assert timer["cancelled"] is False, "turning the switch off stopped the window"
+    assert manager.budget.consumed == 1
+
+    await manager.async_on_enabled_changed(True)
+    assert timer["cancelled"] is False, "turning the switch on restarted the window"
+
+    timer["action"](None)
+    assert manager.budget.consumed == 0
+
+
+async def test_another_setting_change_does_not_restart_the_window(policy: Any) -> None:
+    """Only a change of the period itself re-arms it."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    timer = _arm_budget_reset(manager)
+
+    await manager.async_on_configuration_changed()
+
+    assert timer["cancelled"] is False, "an unrelated setting restarted the window"
+
+
+async def test_changing_the_period_rearms_the_window(policy: Any) -> None:
+    """The armed window carries the delay it was armed with.
+
+    The new value is written through the store, which is the only supported
+    writer, so the test also proves the re-arm reads the configuration rather
+    than a value a caller happened to keep in memory.
+    """
+    from custom_components.vtherm_follow_device_changes import config_store
+
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    timer = _arm_budget_reset(manager, delay=300)
+
+    entry = config_store.get_dedicated_entry(manager.hass, thermostat.unique_id)
+    assert entry is not None, "the fixture did not create a dedicated entry"
+    config_store.apply_values(manager.hass, entry, {CONF_BUDGET_RESET_DELAY_SEC: 60})
+    await manager.async_on_configuration_changed()
+
+    assert timer["cancelled"] is True, "the old window outlived the new period"
+    armed = [r for r in _scheduled(manager.hass) if r["delay"] == 60]
+    assert len([r for r in armed if not r["cancelled"]]) == 1
+
+
+async def test_switching_to_a_zero_period_disarms_the_window(policy: Any) -> None:
+    """A reset switched off must not keep the window it already armed."""
+    from custom_components.vtherm_follow_device_changes import config_store
+
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    timer = _arm_budget_reset(manager)
+
+    entry = config_store.get_dedicated_entry(manager.hass, thermostat.unique_id)
+    config_store.apply_values(manager.hass, entry, {CONF_BUDGET_RESET_DELAY_SEC: 0})
+    await manager.async_on_configuration_changed()
+
+    assert timer["cancelled"] is True, "the disabled reset kept a window armed"
+    assert manager._budget_reset_cancel is None  # pylint: disable=protected-access
+    assert manager.budget.consumed == 1
+
+
+async def test_unloading_the_policy_cancels_the_window(policy: Any) -> None:
+    """A surviving timer would call into a manager the core has unloaded."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    timer = _arm_budget_reset(manager)
+
+    manager.stop_listening()
+
+    assert timer["cancelled"] is True
+    assert manager._budget_reset_cancel is None  # pylint: disable=protected-access
+
+
+async def test_an_unsent_command_does_not_arm_the_window(policy: Any) -> None:
+    """Nothing was induced, so no period starts."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 3})
+    await manager.async_on_underlying_command_sent(
+        _report(outcome=UnderlyingCommandOutcome.BLOCKED)
+    )
+
+    assert [r for r in _scheduled(manager.hass) if r["delay"] == 300] == []
+    assert manager.budget.consumed == 0
+
+
+async def test_a_budget_of_ten_allows_ten_commands(policy: Any) -> None:
+    """The default budget is ten, and the eleventh is the one that is refused."""
+    manager, _ = policy()
+    assert manager.budget.maximum == DEFAULT_OPTIONS[CONF_MAX_INDUCED_COMMANDS] == 10
+
+    for _ in range(10):
+        await manager.async_on_underlying_command_sent(_report())
+
+    assert manager.budget.exhausted is True
+    assert manager.budget.consumed == 10
 
 
 # ---------------------------------------------------------------------------

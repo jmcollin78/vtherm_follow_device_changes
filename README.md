@@ -147,7 +147,8 @@ many times as there are thermostats to configure.
 | ----------------------------------------- | -------------------------------- | ------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Debounce before adopting a setpoint       | `candidate_delay_sec`            | 5       | 1 – 30  | s        | How long the equipment must report the same setpoint before the plugin forwards it. A repeated identical report does not restart it by default.                          |
 | Post-off window                           | `off_settle_delay_sec`           | 15      | 0 – 120 | s        | Setpoint reports arriving within this window after an off command are ignored. **0 disables the window.**                                                                |
-| Commands allowed per intention            | `max_induced_commands`           | 3       | 0 – 20  | commands | The number of extra setpoint changes the plugin may emit for one user gesture. **0 suspends induced commands entirely.** Ordinary thermostat commands are never counted. |
+| Commands allowed per intention            | `max_induced_commands`           | 10      | 0 – 20  | commands | The number of extra setpoint changes the plugin may emit for one user gesture. **0 suspends induced commands entirely.** Ordinary thermostat commands are never counted. |
+| Budget reset period                       | `budget_reset_delay_sec`         | 300     | 0 – 3600 | s       | How long the budget stays as it is after the last command the plugin induced. Once this period elapses without any induced command, the budget is restored. **0 disables the automatic reset: only a gesture on the thermostat restores the budget then.** |
 | Ambiguity threshold (in steps)            | `ambiguity_step_ratio`           | 1       | 0 – 5   | steps    | A reported setpoint whose gap to the last sent one does not exceed this many equipment steps is treated as a rounding artefact and ignored. **0 keeps only the exact echo; 1 ignores a one-step report; 5 tolerates up to five steps.** |
 | Restart the debounce on a repeated report | `restart_candidate_on_duplicate` | off     | —       | —        | When on, a report repeating the pending one waits the debounce again *from now*. Off keeps the first deadline.                                                           |
 
@@ -169,7 +170,7 @@ These require `vtherm_dashboard`. With the dashboard present, the plugin:
 - declares itself to the dashboard once, and withdraws the declaration on unload
   so a reload declares it again instead of duplicating it.
 
-The **configuration card** shows the five settings of the selected thermostat with
+The **configuration card** shows the six settings of the selected thermostat with
 the scope in force, seeded from the effective values. Discard restores them; save
 sends only the fields you changed. A refused save keeps your draft and marks the
 faulty field with the reason, and reports **every** faulty key at once. Below the
@@ -201,7 +202,7 @@ observe.
 
 ## Accepted limitations
 
-Two behaviours are deliberate, and knowing them saves a confusing diagnosis.
+Three behaviours are deliberate, and knowing them saves a confusing diagnosis.
 
 ### The budget can overshoot by the commands already in flight
 
@@ -215,6 +216,22 @@ front of the send, the batch can cross the ceiling by as many commands as were
 already in flight. The overshoot is bounded by that in-flight set, never by the
 rate of reports, and the ceiling still stops *new* commands the moment it is
 reached.
+
+### The reset period bounds a burst, not a loop
+
+An exhausted budget used to be a shutdown: the core restores it only on a gesture
+on the thermostat, so a device left alone stayed unfollowed until someone touched
+it. The budget is now restored by two paths — a gesture, and the **budget reset
+period** (five minutes by default) elapsing without any command the plugin
+induced. The period is measured from the last command actually sent, so a policy
+that keeps inducing commands keeps its window moving.
+
+The consequence works both ways. A thermostat nobody touches recovers by itself,
+which is the point. A **self-oscillating** equipment — one that keeps reporting new
+setpoints on its own — now gets up to ten commands per period instead of stopping
+for the day. That is the deliberate trade: the budget still bounds a burst, but it
+no longer bounds it forever. Raise the period, or set it to **0** to restore the
+core's behaviour exactly — from then on only a gesture gives the budget back.
 
 ### Setpoint changes during a valve recalibration are not observed
 

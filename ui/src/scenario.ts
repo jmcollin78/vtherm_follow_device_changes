@@ -203,7 +203,12 @@ const BOUNDS: Readonly<
 };
 
 /**
- * Read the five values out of a draft, bounded, with every substitution marked.
+ * Read the five drawn values out of a draft, bounded, with every substitution
+ * marked.
+ *
+ * The inactivity period is deliberately not read: it is a setting, not a knob of
+ * the drawing, and its default (300 s) sits far outside the 105 s span the
+ * drawing covers, so drawing it would only ever stretch an empty axis.
  *
  * @param raw - The draft, by config key.
  * @returns The bounded values and the list of examples substituted into them.
@@ -270,7 +275,7 @@ export function readScenarioValues(raw: Readonly<Record<string, unknown>>): {
         values: {
             candidateDelaySec: boundedNumber(CONF_CANDIDATE_DELAY_SEC, 5),
             offSettleDelaySec: boundedNumber(CONF_OFF_SETTLE_DELAY_SEC, 15),
-            maxInducedCommands: boundedNumber(CONF_MAX_INDUCED_COMMANDS, 3),
+            maxInducedCommands: boundedNumber(CONF_MAX_INDUCED_COMMANDS, 10),
             ambiguityStepRatio: boundedNumber(CONF_AMBIGUITY_STEP_RATIO, 1),
             restartOnDuplicate: boundedBoolean(CONF_RESTART_CANDIDATE_ON_DUPLICATE, false),
         },

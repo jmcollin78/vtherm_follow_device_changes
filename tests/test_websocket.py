@@ -36,6 +36,7 @@ from custom_components.vtherm_follow_device_changes.const import (
     ATTR_WS_TARGET_SCOPE,
     ATTR_WS_THERMOSTAT,
     ATTR_WS_VALUES,
+    CONF_BUDGET_RESET_DELAY_SEC,
     CONF_CANDIDATE_DELAY_SEC,
     CONF_MAX_INDUCED_COMMANDS,
     CONF_OFF_SETTLE_DELAY_SEC,
@@ -277,6 +278,48 @@ async def test_two_out_of_range_values_are_both_reported(
         CONF_MAX_INDUCED_COMMANDS: ERR_OUT_OF_RANGE,
     }
     assert global_entry.data == before
+
+
+async def test_the_inactivity_period_round_trips(
+    hass: Any, connection: FakeConnection, global_entry: Any
+) -> None:
+    """The sixth declared setting is readable and writable like the other five."""
+    await _get(hass, connection, None)
+    assert connection.last_result[ATTR_WS_VALUES][CONF_BUDGET_RESET_DELAY_SEC] == (
+        DEFAULT_OPTIONS[CONF_BUDGET_RESET_DELAY_SEC]
+    )
+
+    await _save(hass, connection, {CONF_BUDGET_RESET_DELAY_SEC: 600})
+
+    result = connection.last_result
+    assert result[ATTR_WS_SAVED] is True
+    assert result[ATTR_WS_ERRORS] == {}
+    assert result[ATTR_WS_VALUES][CONF_BUDGET_RESET_DELAY_SEC] == 600
+    assert global_entry.data[CONF_BUDGET_RESET_DELAY_SEC] == 600
+
+
+async def test_the_inactivity_period_refuses_an_out_of_range_value(
+    hass: Any, connection: FakeConnection, global_entry: Any
+) -> None:
+    """The declared ceiling is enforced, and the refusal writes nothing."""
+    before = dict(global_entry.data)
+    await _save(hass, connection, {CONF_BUDGET_RESET_DELAY_SEC: 3601})
+
+    result = connection.last_result
+    assert result[ATTR_WS_SAVED] is False
+    assert result[ATTR_WS_ERRORS] == {CONF_BUDGET_RESET_DELAY_SEC: ERR_OUT_OF_RANGE}
+    assert global_entry.data == before
+
+
+async def test_a_zero_inactivity_period_is_accepted(
+    hass: Any, connection: FakeConnection, global_entry: Any
+) -> None:
+    """Zero is a legitimate value — it disables the reset — not a missing one."""
+    await _save(hass, connection, {CONF_BUDGET_RESET_DELAY_SEC: 0})
+
+    result = connection.last_result
+    assert result[ATTR_WS_SAVED] is True
+    assert global_entry.data[CONF_BUDGET_RESET_DELAY_SEC] == 0
 
 
 async def test_a_refused_batch_still_carries_the_current_values(

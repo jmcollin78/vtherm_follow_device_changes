@@ -164,6 +164,10 @@ CONF_OFF_SETTLE_DELAY_SEC = "off_settle_delay_sec"
 #: Maximum number of commands the plugin may induce for one thermostat.
 CONF_MAX_INDUCED_COMMANDS = "max_induced_commands"
 
+#: Period without an induced command after which the budget is restored.
+#: ``0`` disables the automatic reset, leaving only a user gesture.
+CONF_BUDGET_RESET_DELAY_SEC = "budget_reset_delay_sec"
+
 #: Tolerance, in equipment steps, below which a setpoint is ambiguous.
 CONF_AMBIGUITY_STEP_RATIO = "ambiguity_step_ratio"
 
@@ -395,6 +399,16 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         step=1,
         unit="commands",
     ),
+    # 0 disables the automatic reset: the budget is then restored by a user
+    # gesture only, which is exactly the behaviour of the core.
+    ConfigField(
+        CONF_BUDGET_RESET_DELAY_SEC,
+        KIND_INTEGER,
+        min=0,
+        max=3600,
+        step=1,
+        unit="s",
+    ),
     ConfigField(
         CONF_AMBIGUITY_STEP_RATIO,
         KIND_INTEGER,
@@ -419,9 +433,15 @@ CONFIG_FIELD_BY_KEY: dict[str, ConfigField] = {
 #: The values the core hard-coded before the policy left it: the 5 s debounce,
 #: the 15 s post-OFF window, the budget of 3 induced commands, a one-step
 #: ambiguity tolerance and a duplicate report that does not restart the delay.
+#:
+#: Two plugin defaults deliberately depart from them: the budget is ten instead
+#: of three, and the budget is restored after five minutes without an induced
+#: command — a period the core does not have at all, since it only ever restores
+#: the budget on a user gesture.
 DEFAULT_CANDIDATE_DELAY_SEC = 5
 DEFAULT_OFF_SETTLE_DELAY_SEC = 15
-DEFAULT_MAX_INDUCED_COMMANDS = 3
+DEFAULT_MAX_INDUCED_COMMANDS = 10
+DEFAULT_BUDGET_RESET_DELAY_SEC = 300
 DEFAULT_AMBIGUITY_STEP_RATIO = 1
 DEFAULT_RESTART_CANDIDATE_ON_DUPLICATE = False
 
@@ -431,6 +451,7 @@ DEFAULT_OPTIONS: dict[str, object] = {
     CONF_CANDIDATE_DELAY_SEC: DEFAULT_CANDIDATE_DELAY_SEC,
     CONF_OFF_SETTLE_DELAY_SEC: DEFAULT_OFF_SETTLE_DELAY_SEC,
     CONF_MAX_INDUCED_COMMANDS: DEFAULT_MAX_INDUCED_COMMANDS,
+    CONF_BUDGET_RESET_DELAY_SEC: DEFAULT_BUDGET_RESET_DELAY_SEC,
     CONF_AMBIGUITY_STEP_RATIO: DEFAULT_AMBIGUITY_STEP_RATIO,
     CONF_RESTART_CANDIDATE_ON_DUPLICATE: DEFAULT_RESTART_CANDIDATE_ON_DUPLICATE,
 }

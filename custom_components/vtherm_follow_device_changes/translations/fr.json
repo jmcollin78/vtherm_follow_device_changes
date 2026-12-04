@@ -28,6 +28,7 @@
           "candidate_delay_sec": "Délai avant d'adopter une consigne",
           "off_settle_delay_sec": "Fenêtre après extinction",
           "max_induced_commands": "Commandes autorisées par intention",
+          "budget_reset_delay_sec": "Délai de remise à zéro du budget",
           "ambiguity_step_ratio": "Seuil d'ambiguïté (en pas)",
           "restart_candidate_on_duplicate": "Relancer le délai sur un rapport répété"
         },
@@ -35,6 +36,7 @@
           "candidate_delay_sec": "Durée pendant laquelle l'appareil doit rapporter la même consigne avant qu'elle soit adoptée. Bornée par la limite de maintien du préréglage temporisé du thermostat, afin que le suivi ne survive jamais à un préréglage.",
           "off_settle_delay_sec": "Les rapports arrivant dans cette fenêtre après une commande d'extinction sont ignorés : c'est un résidu, pas une nouvelle intention. Zéro désactive la fenêtre.",
           "max_induced_commands": "Le nombre de changements de consigne supplémentaires que le plugin peut émettre pour un geste utilisateur. Les exigences propres du thermostat peuvent le dépasser.",
+          "budget_reset_delay_sec": "Durée pendant laquelle le budget reste en l'état après la dernière commande induite par le plugin. Une fois cette période écoulée sans aucune commande induite, le budget est restauré. Zéro désactive la remise à zéro automatique : seul un geste sur le thermostat restaure alors le budget.",
           "ambiguity_step_ratio": "Quand l'équipement rapporte une consigne, elle est comparée à la dernière consigne envoyée : si l'écart entre les deux ne dépasse pas ce nombre de pas de l'équipement (par exemple un pas de 0,5 °C), le rapport est tenu pour un artefact d'arrondi et ignoré au lieu d'être suivi. 0 désactive le contrôle, 1 (la valeur par défaut) ignore un rapport à un pas près, 5 tolère jusqu'à cinq pas.",
           "restart_candidate_on_duplicate": "Quand un rapport répète celui en attente, attendre à nouveau le délai à partir de maintenant. Désactivé conserve la première échéance."
         }
@@ -66,6 +68,7 @@
           "candidate_delay_sec": "Délai avant d'adopter une consigne",
           "off_settle_delay_sec": "Fenêtre après extinction",
           "max_induced_commands": "Commandes autorisées par intention",
+          "budget_reset_delay_sec": "Délai de remise à zéro du budget",
           "ambiguity_step_ratio": "Seuil d'ambiguïté (en pas)",
           "restart_candidate_on_duplicate": "Relancer le délai sur un rapport répété"
         },
@@ -73,6 +76,7 @@
           "candidate_delay_sec": "Durée pendant laquelle l'appareil doit rapporter la même consigne avant qu'elle soit adoptée. Bornée par la limite de maintien du préréglage temporisé du thermostat.",
           "off_settle_delay_sec": "Les rapports arrivant dans cette fenêtre après une commande d'extinction sont ignorés. Zéro désactive la fenêtre.",
           "max_induced_commands": "Le nombre de changements de consigne supplémentaires que le plugin peut émettre pour un geste utilisateur.",
+          "budget_reset_delay_sec": "Durée pendant laquelle le budget reste en l'état après la dernière commande induite par le plugin. Une fois cette période écoulée sans aucune commande induite, le budget est restauré. Zéro désactive la remise à zéro automatique : seul un geste sur le thermostat restaure alors le budget.",
           "ambiguity_step_ratio": "Quand l'équipement rapporte une consigne, elle est comparée à la dernière consigne envoyée : si l'écart entre les deux ne dépasse pas ce nombre de pas de l'équipement (par exemple un pas de 0,5 °C), le rapport est tenu pour un artefact d'arrondi et ignoré au lieu d'être suivi. 0 désactive le contrôle, 1 (la valeur par défaut) ignore un rapport à un pas près, 5 tolère jusqu'à cinq pas.",
           "restart_candidate_on_duplicate": "Quand un rapport répète celui en attente, attendre à nouveau le délai à partir de maintenant. Désactivé conserve la première échéance."
         }

@@ -91,6 +91,9 @@ export const CONF_OFF_SETTLE_DELAY_SEC = "off_settle_delay_sec";
 /** Maximum number of commands the policy may induce for one thermostat. */
 export const CONF_MAX_INDUCED_COMMANDS = "max_induced_commands";
 
+/** Period without an induced command after which the budget is restored. */
+export const CONF_BUDGET_RESET_DELAY_SEC = "budget_reset_delay_sec";
+
 /** Tolerance, in equipment steps, below which a setpoint is ambiguous. */
 export const CONF_AMBIGUITY_STEP_RATIO = "ambiguity_step_ratio";
 
@@ -102,6 +105,7 @@ export const CONFIG_KEYS = [
     CONF_CANDIDATE_DELAY_SEC,
     CONF_OFF_SETTLE_DELAY_SEC,
     CONF_MAX_INDUCED_COMMANDS,
+    CONF_BUDGET_RESET_DELAY_SEC,
     CONF_AMBIGUITY_STEP_RATIO,
     CONF_RESTART_CANDIDATE_ON_DUPLICATE,
 ] as const;
@@ -226,7 +230,8 @@ export const SCENARIO_CLEAR_CHANGE = 2;
 export const DEFAULT_VALUES: Readonly<Record<ConfigKey, number | boolean>> = {
     [CONF_CANDIDATE_DELAY_SEC]: 5,
     [CONF_OFF_SETTLE_DELAY_SEC]: 15,
-    [CONF_MAX_INDUCED_COMMANDS]: 3,
+    [CONF_MAX_INDUCED_COMMANDS]: 10,
+    [CONF_BUDGET_RESET_DELAY_SEC]: 300,
     [CONF_AMBIGUITY_STEP_RATIO]: 1,
     [CONF_RESTART_CANDIDATE_ON_DUPLICATE]: false,
 };

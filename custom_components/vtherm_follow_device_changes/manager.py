@@ -39,6 +39,7 @@ from vtherm_api.log_collector import get_vtherm_logger
 from . import config_store, registry
 from .const import (
     CONF_AMBIGUITY_STEP_RATIO,
+    CONF_BUDGET_RESET_DELAY_SEC,
     CONF_CANDIDATE_DELAY_SEC,
     CONF_MAX_INDUCED_COMMANDS,
     CONF_OFF_SETTLE_DELAY_SEC,
@@ -189,6 +190,9 @@ class FollowManager:
         #: not schedule one refresh each: the core's refresh is idempotent, but
         #: asking once per boolean field of a report would still be wasteful.
         self._refresh_scheduled = False
+        #: Token of the timer restoring the budget after a period without an
+        #: induced command. ``None`` when the reset is disabled or unarmed.
+        self._budget_reset_cancel: CALLBACK_TYPE | None = None
 
     # ------------------------------------------------------------------
     # InterfaceFeatureManager
@@ -249,6 +253,9 @@ class FollowManager:
         # A pending candidate outliving the manager would apply a decision the
         # thermostat can no longer attribute to anything.
         self._take_pending(VERDICT_DROPPED, "thermostat_unloaded")
+        # A surviving budget timer would later call into a manager the core has
+        # already unloaded.
+        self._cancel_budget_reset()
         self._hass.data.get(DOMAIN, {}).get(DATA_MANAGERS, {}).pop(
             self._thermostat.unique_id, None
         )
@@ -293,8 +300,11 @@ class FollowManager:
         Turning the policy off is a **runtime** operation: the pending decision
         is discarded and the stored configuration is untouched, so turning it
         back on resumes with exactly the values that were in force. The budget is
-        deliberately not restored either — only a new accepted command rearms
-        the policy.
+        deliberately not restored either — only a new accepted command or the
+        inactivity reset restores it. The reset timer keeps running while the
+        switch is off for the same reason: it measures the absence of induced
+        commands, and a suspended policy induces none, so turning the switch back
+        on must not postpone the restoration.
         """
         if not enabled:
             self._take_pending(VERDICT_DROPPED, REASON_POLICY_DISABLED)
@@ -305,8 +315,17 @@ class FollowManager:
         _LOGGER.debug("%s - follow device changes resumed", self._thermostat)
 
     async def async_on_configuration_changed(self) -> None:
-        """Re-read the effective values of this thermostat."""
+        """Re-read the effective values of this thermostat.
+
+        The budget-reset timer is only re-armed when the period itself changed:
+        this hook is also reached through ``async_on_enabled_changed(True)``, and
+        restarting the window there would let repeated switch-ons postpone the
+        restoration indefinitely.
+        """
+        previous = self._budget_reset_delay()
         self._refresh_values()
+        if self._budget_reset_delay() != previous:
+            self._rearm_budget_reset()
 
     @property
     def values(self) -> dict[str, Any]:
@@ -396,6 +415,67 @@ class FollowManager:
                 if self._budget.consumed == 0
                 else BUDGET_REASON_AVAILABLE
             )
+
+    # ------------------------------------------------------------------
+    # Inactivity reset of the budget
+    # ------------------------------------------------------------------
+
+    def _budget_reset_delay(self) -> int:
+        """Return the period without an induced command, in seconds."""
+        try:
+            return max(0, int(self._values.get(CONF_BUDGET_RESET_DELAY_SEC, 0) or 0))
+        except (TypeError, ValueError):  # pragma: no cover - the store ships ints
+            return 0
+
+    def _cancel_budget_reset(self) -> None:
+        """Disarm the inactivity reset, if one is armed."""
+        cancel = self._budget_reset_cancel
+        self._budget_reset_cancel = None
+        if cancel is None:
+            return
+        try:
+            cancel()
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.debug(
+                "%s - a cancelled budget-reset timer raised; it was already dead",
+                self._thermostat,
+            )
+
+    def _rearm_budget_reset(self) -> None:
+        """Restart the inactivity window from now, when arming makes sense.
+
+        Nothing is armed while the budget is untouched or the period is zero, so a
+        disabled reset leaves the budget exactly as the core manages it.
+
+        The window measures the time since the last command the policy actually
+        induced: every counted send restarts it, and an unsent or refused command
+        consumes nothing and therefore never arms it.
+        """
+        self._cancel_budget_reset()
+        delay = self._budget_reset_delay()
+        if delay <= 0 or self._budget.consumed <= 0:
+            return
+
+        def _fire(_now: Any) -> None:
+            self._budget_reset_cancel = None
+            self._restore_budget_on_inactivity()
+
+        self._budget_reset_cancel = async_call_later(self._hass, delay, _fire)
+
+    def _restore_budget_on_inactivity(self) -> None:
+        """Restore the budget — and only the budget — once the period elapsed.
+
+        The reset is deliberately not a rearm: it keeps the pending decision,
+        sends no command and records no verdict, because nothing was observed or
+        decided — time simply passed.
+        """
+        self._budget.consumed = 0
+        self._budget.customers.clear()
+        self._budget.reason = BUDGET_REASON_AVAILABLE
+        _LOGGER.debug(
+            "%s - follow budget restored after a period without an induced command",
+            self._thermostat,
+        )
 
     def _gate_entity(self) -> Any:
         """Return the live switch of this thermostat, when it exists."""
@@ -1009,6 +1089,7 @@ class FollowManager:
         self._budget.customers[report.climate_entity_id] = (
             self._budget.customers.get(report.climate_entity_id, 0) + 1
         )
+        self._rearm_budget_reset()
 
         if self._budget.maximum <= 0 or self._budget.consumed >= self._budget.maximum:
             self._budget.reason = BUDGET_REASON_EXHAUSTED
@@ -1055,6 +1136,9 @@ class FollowManager:
             return
 
         self._take_pending(VERDICT_DROPPED, BUDGET_REASON_REARMED)
+        # The gesture restores the budget by itself: a reset timer left armed
+        # would fire inside the next period and cut it short.
+        self._cancel_budget_reset()
         self._budget.consumed = 0
         self._budget.customers.clear()
         self._budget.reason = BUDGET_REASON_REARMED

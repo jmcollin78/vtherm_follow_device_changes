@@ -25,6 +25,7 @@ import pytest
 from custom_components.vtherm_follow_device_changes import config_store
 from custom_components.vtherm_follow_device_changes.const import (
     CONF_AMBIGUITY_STEP_RATIO,
+    CONF_BUDGET_RESET_DELAY_SEC,
     CONF_CANDIDATE_DELAY_SEC,
     CONF_MAX_INDUCED_COMMANDS,
     CONF_OFF_SETTLE_DELAY_SEC,
@@ -60,12 +61,13 @@ CORE_HOLD_LIMIT_SOURCE = (
 # ---------------------------------------------------------------------------
 
 
-def test_declared_fields_are_the_five_settings_in_contract_order() -> None:
+def test_declared_fields_are_the_six_settings_in_contract_order() -> None:
     """The order is the display order, and it is part of the contract."""
     assert [field.key for field in CONFIG_FIELDS] == [
         CONF_CANDIDATE_DELAY_SEC,
         CONF_OFF_SETTLE_DELAY_SEC,
         CONF_MAX_INDUCED_COMMANDS,
+        CONF_BUDGET_RESET_DELAY_SEC,
         CONF_AMBIGUITY_STEP_RATIO,
         CONF_RESTART_CANDIDATE_ON_DUPLICATE,
     ]
@@ -95,12 +97,19 @@ def test_every_default_satisfies_its_own_bounds() -> None:
         ), f"{field.key} default has the wrong type"
 
 
-def test_defaults_are_the_values_the_core_hard_coded() -> None:
-    """The migration keeps the behaviour users have today."""
+def test_defaults_depart_from_the_core_on_two_values_only() -> None:
+    """The plugin keeps the core's behaviour except where the change asks for more.
+
+    The budget is ten instead of three, and the budget is restored after five
+    minutes without an induced command — a period the core does not have at all,
+    since it only ever restores the budget on a user gesture. Every other value is
+    the one the core hard-coded.
+    """
     assert DEFAULT_OPTIONS == {
         CONF_CANDIDATE_DELAY_SEC: 5,
         CONF_OFF_SETTLE_DELAY_SEC: 15,
-        CONF_MAX_INDUCED_COMMANDS: 3,
+        CONF_MAX_INDUCED_COMMANDS: 10,
+        CONF_BUDGET_RESET_DELAY_SEC: 300,
         CONF_AMBIGUITY_STEP_RATIO: 1,
         CONF_RESTART_CANDIDATE_ON_DUPLICATE: False,
     }

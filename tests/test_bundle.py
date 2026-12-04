@@ -64,7 +64,7 @@ _SOURCE_MAP = re.compile(r"//[#@]\s*sourceMappingURL=(\S+)")
 #: SHA-256 of the committed bundle. ``npm run build`` twice on the same sources
 #: produced this same digest, which is what makes it a fingerprint rather than a
 #: snapshot of one machine's output.
-EXPECTED_SHA256 = "cb326004748a565904fde024ce4668fe356f3461a9b042c175d80b8a41500174"
+EXPECTED_SHA256 = "2a42a2c69d2f78bed630a131830eb382f57159c2dd11948b9b1ff14bd9955479"
 
 
 def _bundle_text() -> str:
