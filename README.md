@@ -133,15 +133,17 @@ Five settings, per thermostat (a *dedicated* entry) or installation-wide (the
 than overriding individual keys, so a configured thermostat is never a silent mix
 of two scopes.
 
-The global entry holds installation-wide defaults and is created **only when the
-user asks for it**, never by setup: a dedicated entry can host a switch on its
-own, so creating a global entry would install settings nobody asked for. **Add
-integration** therefore routes to what can actually be added: while the global
-entry is missing the flow shows a menu offering both the default settings and a
-configuration for one thermostat; once the global entry exists the choice is gone
-and the thermostat form opens directly, because there is nothing left to install
-for the installation as a whole. A dedicated entry is added through that form, as
-many times as there are thermostats to configure.
+The global entry holds installation-wide defaults and is created by the
+configuration flow, **never by setup**. The first **Add integration** creates it
+with the built-in values and stops there — no menu, no form, since the entry
+carries the defaults and is edited afterwards from the integration's options. The
+next **Add integration** opens the thermostat form directly, because the only
+thing left to add is a configuration for one thermostat. Repeat it as many times
+as there are thermostats to configure.
+
+A dedicated entry is only created once the global entry exists: it is seeded from
+it, so there is nothing to seed an override from before that. The central
+configuration is also what the dashboard's central page edits.
 
 | Setting                                   | Key                              | Default | Bounds  | Unit     | What it does                                                                                                                                                             |
 | ----------------------------------------- | -------------------------------- | ------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

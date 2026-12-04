@@ -2,18 +2,6 @@
   "title": "VTherm Follow Device Changes",
   "config": {
     "step": {
-      "user": {
-        "title": "VTherm Follow Device Changes",
-        "description": "Choose what to create. The default settings apply to the whole installation; a dedicated configuration replaces them for a single thermostat.",
-        "menu_options": {
-          "default_settings": "Add the default follow settings",
-          "thermostat": "Add a configuration for one thermostat"
-        },
-        "menu_option_descriptions": {
-          "default_settings": "Values used by every thermostat without a dedicated configuration. They can only be created once; afterwards they are edited in the integration's options.",
-          "thermostat": "Values replacing the default settings for a single thermostat."
-        }
-      },
       "thermostat": {
         "title": "Thermostat",
         "description": "Select a thermostat to give it its own follow settings. A dedicated configuration fully replaces the default values for that thermostat.",
@@ -54,7 +42,6 @@
     },
     "abort": {
       "already_configured": "This thermostat already has a dedicated follow configuration.",
-      "global_already_configured": "The default follow settings are already configured.",
       "unknown_entry": "This configuration no longer exists.",
       "reconfigure_successful": "The configuration was updated."
     }

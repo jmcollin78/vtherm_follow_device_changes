@@ -1,18 +1,23 @@
 """Config flow of the follow-device-changes plugin.
 
-Two branches share one integration, both reached from ``async_step_user``:
+Two entry shapes share one integration, and the flow has a single entry point:
 
-* the **global** branch — ``async_step_default_settings``. Its unique id is the
-  domain itself, a fixed installation-wide identifier, so a second global
-  instance is refused and a rename cannot orphan it;
-* the **dedicated** branch — ``async_step_thermostat``, one entry per
-  thermostat, selected through a climate entity selector filtered on the
-  thermostat integration. The selector is a UI hint only: the flow refuses a
-  thermostat the policy cannot drive (a thermostat over a switch or over a
-  valve) whatever way the target was submitted.
+* the **global** entry — created by :meth:`~FollowDeviceChangesConfigFlow.async_step_user`
+  when the installation has none, with the built-in default values. Its unique id is the
+  domain itself, a fixed installation-wide identifier, so a second global instance is refused
+  and a rename cannot orphan it. The flow ends there: no thermostat is known yet, and the
+  global entry holds values edited afterwards from the options;
+* the **dedicated** entry — ``async_step_thermostat``, one entry per thermostat, selected
+  through a climate entity selector filtered on the thermostat integration. The selector is a
+  UI hint only: the flow refuses a thermostat the policy cannot drive (a thermostat over a
+  switch or over a valve) whatever way the target was submitted. A dedicated entry is only
+  created once the global entry exists, because it is seeded from it.
 
-While the optional global entry is missing, the routing step offers both
-branches. Once it exists, the thermostat form opens directly.
+There is no menu. The one this flow used to show asked a question with one answer: on a bare
+installation "add the default settings" ended the flow immediately, so the only real choice was
+the thermostat branch. Creating the entry and continuing in the same run was rejected: a
+``create_entry`` result is the flow's exit, and continuing past it would mean creating the entry
+imperatively and duplicating what the flow manager does with that result.
 
 Every form is built from :data:`const.CONFIG_FIELDS`, never from a hand-written
 list of keys, so the bounds, steps, units and order a user sees are exactly the
@@ -64,10 +69,7 @@ ERROR_UNSUPPORTED_THERMOSTAT_TYPE = "unsupported_thermostat_type"
 #: Error raised at the target field when the entity no longer exists.
 ERROR_INVALID_ENTITY = "invalid_entity"
 
-#: Menu option, and step id, of the installation-wide default settings.
-STEP_DEFAULT_SETTINGS = "default_settings"
-
-#: Menu option, and form step id, of a dedicated entry.
+#: Step id of the form selecting the thermostat of a dedicated entry.
 STEP_THERMOSTAT = "thermostat"
 
 
@@ -159,36 +161,29 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Offer a choice only when the optional global entry can be created."""
-        # A routing step: its only input is the menu's choice, which Home
-        # Assistant consumes before re-entering the chosen step.
-        del user_input
-        if config_store.get_global_entry(self.hass) is None:
-            return self.async_show_menu(
-                step_id="user",
-                menu_options=[STEP_DEFAULT_SETTINGS, STEP_THERMOSTAT],
-            )
-        return await self.async_step_thermostat(None)
+        """Create the global entry when missing, then configure a thermostat.
 
-    # -- global branch ------------------------------------------------------
+        The global entry is the baseline: a dedicated entry is seeded from it, so the flow
+        creates it before offering the thermostat form. Creating it is the flow's answer, not
+        something it asks about — the entry carries the built-in values and is edited afterwards
+        from the integration's options.
 
-    async def async_step_default_settings(
-        self, user_input: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        """Create the global entry on first install; refuse on any later one.
-
-        The global entry is initialized with the built-in values,
-        and turning setup into a form would let an installation start with a
-        half-configured entry.
-
-        The existence of the entry is checked explicitly *and* the unique id is
-        registered, so the refusal does not depend on which of the two guards
-        Home Assistant applies first.
+        The flow ends once the global entry is created rather than continuing to the thermostat
+        form: ``async_create_entry`` is the flow's exit, and continuing past it would mean
+        creating the entry imperatively and duplicating what the flow manager already does with
+        a ``create_entry`` result.
         """
-        del user_input
-        if config_store.get_global_entry(self.hass) is not None:
-            return self.async_abort(reason="global_already_configured")
+        if config_store.get_global_entry(self.hass) is None:
+            return await self._async_create_global_entry()
+        return await self.async_step_thermostat(user_input)
 
+    async def _async_create_global_entry(self) -> dict[str, Any]:
+        """Create the global entry with the built-in values, ending the flow.
+
+        The existence of the entry is checked *and* the unique id is registered, so the refusal
+        of a second global instance does not depend on which of the two guards Home Assistant
+        applies first.
+        """
         await self.async_set_unique_id(GLOBAL_ENTRY_UNIQUE_ID)
         self._abort_if_unique_id_configured()
         return self.async_create_entry(
@@ -207,11 +202,20 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
         thermostat: creating an override must not change behaviour before the
         user edits a value.
 
+        The global entry is a precondition, not a fallback: the dedicated entry
+        is seeded from it, so the flow creates it when it is missing instead of
+        seeding from values no entry holds. The entry point already guarantees
+        this; the guard here keeps the requirement true for a caller that
+        reaches the step directly.
+
         The submitted thermostat must be one the policy can drive. The selector
         already narrows the list to climate entities of the thermostat
         integration, but it is a UI hint: a service call can submit any entity,
         so the type is checked here, against the thermostat's own config entry.
         """
+        if config_store.get_global_entry(self.hass) is None:
+            return await self._async_create_global_entry()
+
         errors: dict[str, str] = {}
         placeholders: dict[str, str] = {}
         if user_input is not None:
@@ -245,7 +249,7 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self._async_create_dedicated(entity_id, registry_entry)
 
         return self.async_show_form(
-            step_id="thermostat",
+            step_id=STEP_THERMOSTAT,
             data_schema=build_target_schema(),
             errors=errors,
             description_placeholders=placeholders,

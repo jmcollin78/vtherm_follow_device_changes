@@ -71,40 +71,32 @@ def _selector_configs(schema: vol.Schema) -> dict[str, object]:
 
 
 # ---------------------------------------------------------------------------
-# The entry point — it routes to a branch that can actually succeed
+# The entry point — one path, no menu
 # ---------------------------------------------------------------------------
 
 
-async def test_the_entry_point_offers_both_branches(hass) -> None:
-    """On a bare installation the menu offers both branches.
+async def test_the_first_add_creates_the_global_entry_and_stops(hass) -> None:
+    """On a bare installation the entry point creates the global entry and ends.
 
-    Without a routing step, "Add integration" could only offer one branch, and
-    the other entry shape could never be added from the UI.
+    There is no menu and no thermostat form: the global entry is the baseline every dedicated
+    entry is seeded from, and it carries the built-in values until the user edits them from the
+    options. Continuing to a thermostat form in the same run would mean creating the entry
+    imperatively, past the ``create_entry`` result that ends a flow.
     """
     flow = _build_flow(hass)
 
     result = await flow.async_step_user()
 
-    assert result["type"] == "menu"
-    assert result["step_id"] == "user"
-    assert result["menu_options"] == [
-        config_flow.STEP_DEFAULT_SETTINGS,
-        config_flow.STEP_THERMOSTAT,
-    ]
+    assert result["type"] == "create_entry"
+    assert result["title"] == config_flow.GLOBAL_ENTRY_TITLE
+    assert result["data"] == config_store.build_entry_data(DEFAULT_OPTIONS)
+    assert config_store.find_entries(hass)[1] is None, "no dedicated entry is created"
 
 
-async def test_the_entry_point_skips_the_menu_once_configured(
+async def test_the_entry_point_opens_the_thermostat_form_once_configured(
     hass, add_global_entry
 ) -> None:
-    """Once the default settings exist there is no choice left to ask.
-
-    The global entry exists as soon as the integration is set up, so the only
-    action left on "Add integration" is adding an override for one thermostat.
-    A menu holding that single option would be a click offering nothing — and
-    offering the default settings alongside it would be a one-click dead end,
-    which is exactly what this fix removes. The flow therefore opens the
-    thermostat form directly.
-    """
+    """The global entry exists: the only action left is configuring one thermostat."""
     add_global_entry()
 
     result = await _build_flow(hass).async_step_user()
@@ -113,20 +105,20 @@ async def test_the_entry_point_skips_the_menu_once_configured(
     assert result["step_id"] == config_flow.STEP_THERMOSTAT
 
 
-async def test_the_default_settings_step_still_refuses_a_second_entry(
-    hass, add_global_entry
-) -> None:
-    """Bypassing the entry point is a convenience; the step keeps its refusal.
+async def test_the_entry_point_never_returns_a_menu(hass, add_global_entry) -> None:
+    """The menu is gone from both branches, and no outcome replaces it.
 
-    A global entry can be removed by hand, and the entry point is only consulted
-    when a flow starts: the guard must not depend on ``async_step_user`` having
-    routed around it.
+    The old menu offered two choices where, on a bare installation, "add the default settings"
+    ended the flow immediately: the only real choice was the thermostat branch. A flow that
+    only ever has one possible answer has nothing to ask.
     """
+    bare = await _build_flow(hass).async_step_user()
+    assert bare["type"] != "menu"
+
     add_global_entry()
-
-    result = await _build_flow(hass).async_step_default_settings()
-
-    assert result == {"type": "abort", "reason": "global_already_configured"}
+    configured = await _build_flow(hass).async_step_user()
+    assert configured["type"] != "menu"
+    assert configured["type"] == "form"
 
 
 async def test_a_dedicated_entry_can_be_added_while_the_global_one_exists(
@@ -134,9 +126,9 @@ async def test_a_dedicated_entry_can_be_added_while_the_global_one_exists(
 ) -> None:
     """The entry point reaches the dedicated branch and creates the entry.
 
-    This is the regression this test exists for: with the global entry created
-    automatically, "Add integration" used to abort with
-    ``global_already_configured`` and the thermostat form was unreachable.
+    This is the regression this test exists for: with the global entry created automatically,
+    "Add integration" used to abort with ``global_already_configured`` and the thermostat form
+    was unreachable.
     """
     add_global_entry()
     register_thermostat_entry(name="Living room")
@@ -173,7 +165,7 @@ async def test_two_flows_without_a_unique_id_do_not_match(hass) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Task 2.3 — the global entry
+# The global entry — created by the flow, never duplicated
 # ---------------------------------------------------------------------------
 
 
@@ -181,8 +173,7 @@ async def test_first_install_creates_the_global_entry(hass) -> None:
     """The global entry is created with the built-in defaults, and alone."""
     flow = _build_flow(hass)
 
-    await flow.async_step_user()
-    result = await flow.async_step_default_settings()
+    result = await flow.async_step_user()
 
     assert result["type"] == "create_entry"
     assert result["title"] == config_flow.GLOBAL_ENTRY_TITLE
@@ -194,15 +185,21 @@ async def test_first_install_creates_the_global_entry(hass) -> None:
 
 
 async def test_global_entry_is_not_duplicated(hass, add_global_entry) -> None:
-    """A second global entry is refused, and the existing one keeps its values."""
+    """A second global entry is impossible, and the existing one keeps its values.
+
+    The entry point no longer routes to a step that could create a second one: it creates the
+    global entry only when none exists, and the ``already_configured`` abort of the unique id
+    covers a flow that raced another. What is asserted here is the outcome the user sees — the
+    thermostat form, never a second global entry.
+    """
     existing = add_global_entry({CONF_CANDIDATE_DELAY_SEC: 17})
 
-    flow = _build_flow(hass)
-    await flow.async_step_user()
-    result = await flow.async_step_default_settings()
+    result = await _build_flow(hass).async_step_user()
 
-    assert result == {"type": "abort", "reason": "global_already_configured"}
+    assert result["type"] == "form"
+    assert result["step_id"] == config_flow.STEP_THERMOSTAT
     assert existing.data[CONF_CANDIDATE_DELAY_SEC] == 17
+    assert len(config_store.find_entries(hass)) >= 1
 
 
 # ---------------------------------------------------------------------------
@@ -249,8 +246,11 @@ async def test_duplicate_dedicated_entry_is_aborted(
     assert existing.data[CONF_CANDIDATE_DELAY_SEC] == 21
 
 
-async def test_an_unknown_entity_is_refused_at_the_target_field(hass) -> None:
+async def test_an_unknown_entity_is_refused_at_the_target_field(
+    hass, add_global_entry
+) -> None:
     """A missing registry entry is an error on the field, not an abort."""
+    add_global_entry()
     flow = _build_flow(hass)
 
     result = await flow.async_step_thermostat(
@@ -262,9 +262,10 @@ async def test_an_unknown_entity_is_refused_at_the_target_field(hass) -> None:
 
 
 async def test_a_climate_of_another_integration_is_refused(
-    hass, register_thermostat
+    hass, add_global_entry, register_thermostat
 ) -> None:
     """A climate entity is not enough: it must come from the thermostat integration."""
+    add_global_entry()
     register_thermostat("climate.other", "other-uid", platform="other_integration")
 
     flow = _build_flow(hass)
@@ -274,10 +275,16 @@ async def test_a_climate_of_another_integration_is_refused(
     assert result["errors"] == {CONF_TARGET_ENTITY: config_flow.ERROR_NOT_A_THERMOSTAT}
 
 
-async def test_a_thermostat_without_a_global_entry_is_accepted(
+async def test_a_thermostat_without_a_global_entry_is_refused(
     hass, register_thermostat_entry
 ) -> None:
-    """The global entry is optional: seeding falls back to the built-in defaults."""
+    """A dedicated entry requires the global one: it is seeded from it.
+
+    The entry point never reaches this step without a global entry. Reaching it directly used to
+    succeed, seeding the override from the built-in defaults — values no entry holds, and the
+    values the override is meant to depart from deliberately. The step now does what the entry
+    point would have done and creates the global entry instead.
+    """
     register_thermostat_entry()
 
     flow = _build_flow(hass)
@@ -286,10 +293,10 @@ async def test_a_thermostat_without_a_global_entry_is_accepted(
     )
 
     assert result["type"] == "create_entry"
-    assert result["data"][CONF_TARGET_VTHERM] == "vtherm-uid-1"
-    for key, default in DEFAULT_OPTIONS.items():
-        assert result["data"][key] == default
-    assert config_store.get_global_entry(hass) is None
+    assert result["title"] == config_flow.GLOBAL_ENTRY_TITLE
+    assert result["data"] == config_store.build_entry_data(DEFAULT_OPTIONS)
+    assert CONF_TARGET_VTHERM not in result["data"], "no dedicated entry is created"
+    assert config_store.find_entries(hass) == (None, None)
 
 
 # ---------------------------------------------------------------------------

@@ -101,7 +101,7 @@ def test_manifest_required_fields() -> None:
     assert manifest["domain"] == "vtherm_follow_device_changes"
     assert manifest["name"] == "VTherm Follow Device Changes"
     assert manifest["codeowners"] == ["@jmcollin78"]
-    assert manifest["version"] == "0.1.2"
+    assert manifest["version"] == "0.1.3"
     assert manifest["config_flow"] is True
     assert manifest["integration_type"] == "service"
     assert manifest["iot_class"] == "calculated"
@@ -209,8 +209,9 @@ def test_translation_scaffolding_for_the_config_flow() -> None:
     for path in (EN_PATH, FR_PATH):
         catalogue = _load_json(path)
 
-        assert "user" in catalogue["config"]["step"]
-        assert "thermostat" in catalogue["config"]["step"]
+        step_ids = catalogue["config"]["step"]
+        assert "thermostat" in step_ids
+        assert "user" not in step_ids, "the entry point renders no step of its own"
         assert "config" in catalogue
         assert "options" in catalogue
         assert "init" in catalogue["options"]["step"]
@@ -307,38 +308,45 @@ def test_translation_covers_every_form_step() -> None:
             assert step in declared, f"{path.name}: no translation for step {step}"
 
 
-def test_translation_covers_every_menu_option() -> None:
-    """Every option of the entry-point menu can be selected and is translated.
+def test_the_translations_declare_no_menu() -> None:
+    """The flow shows no menu, so no catalogue may declare one.
 
-    The menu is the only route to the global branch: an untranslated option
-    renders as its raw snake-case key, which reads as an internal identifier in
-    the "Add integration" dialog. The options are the module's ``STEP_``
-    constants, so a renamed or added branch cannot escape this check.
+    The menu this replaces needed four strings per language — two option labels
+    and two descriptions — and an installation whose entry point no longer asks
+    anything would render none of them. Left behind, they would read as a
+    description of a step that no longer exists.
     """
-    options = [
+    for path in (EN_PATH, FR_PATH):
+        catalogue = _load_json(path)
+        for step_id, step in catalogue["config"]["step"].items():
+            for menu_key in ("menu_options", "menu_option_descriptions"):
+                where = f"{path.name}:config.step.{step_id}.{menu_key}"
+                assert menu_key not in step, where
+
+        # The abort reason of the removed default-settings step must go too: an
+        # untranslated reachable path is a bug, a translated unreachable one is
+        # a lie about what the integration can do.
+        assert "global_already_configured" not in catalogue["config"]["abort"]
+
+
+def test_every_declared_step_constant_is_a_step_of_the_flow() -> None:
+    """A ``STEP_`` constant names a step the flow really defines.
+
+    The constants exist so the step ids are written once. A constant left behind
+    by a removed step names nothing, and the next form built from it would fail
+    at the user's first click.
+    """
+    steps = [
         value
         for name, value in vars(config_flow).items()
         if name.startswith("STEP_") and isinstance(value, str)
     ]
-    assert options, "the flow declares no menu option"
+    assert steps, "the flow declares no step constant"
 
-    for path in (EN_PATH, FR_PATH):
-        catalogue = _load_json(path)
-        menu = catalogue["config"]["step"]["user"]
-        for option in options:
-            assert option in menu.get(
-                "menu_options", {}
-            ), f"{path.name}:config.step.user.menu_options.{option}"
-            assert option in menu.get(
-                "menu_option_descriptions", {}
-            ), f"{path.name}:config.step.user.menu_option_descriptions.{option}"
-
-        # Each option dispatches to a step of its own; a menu entry naming a
-        # step the flow does not define would fail at the user's first click.
-        for option in options:
-            assert hasattr(
-                config_flow.FollowDeviceChangesConfigFlow, f"async_step_{option}"
-            ), f"the menu option {option} has no async_step_{option}"
+    for step in steps:
+        assert hasattr(
+            config_flow.FollowDeviceChangesConfigFlow, f"async_step_{step}"
+        ), f"the constant {step} names no async_step_{step}"
 
 
 # ---------------------------------------------------------------------------

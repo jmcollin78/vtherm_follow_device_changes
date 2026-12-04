@@ -2,18 +2,6 @@
   "title": "VTherm Suivi des changements de l'appareil",
   "config": {
     "step": {
-      "user": {
-        "title": "VTherm Suivi des changements de l'appareil",
-        "description": "Choisissez ce qu'il faut créer. Les réglages par défaut valent pour toute l'installation ; une configuration dédiée les remplace pour un seul thermostat.",
-        "menu_options": {
-          "default_settings": "Ajouter les réglages de suivi par défaut",
-          "thermostat": "Ajouter une configuration pour un thermostat"
-        },
-        "menu_option_descriptions": {
-          "default_settings": "Valeurs utilisées par chaque thermostat qui n'a pas de configuration dédiée. Elles ne se créent qu'une fois : ensuite, elles se modifient dans les options de l'intégration.",
-          "thermostat": "Valeurs remplaçant les réglages par défaut pour un seul thermostat."
-        }
-      },
       "thermostat": {
         "title": "Thermostat",
         "description": "Sélectionnez un thermostat pour lui donner ses propres réglages de suivi. Une configuration dédiée remplace entièrement les valeurs par défaut pour ce thermostat.",
@@ -54,7 +42,6 @@
     },
     "abort": {
       "already_configured": "Ce thermostat possède déjà une configuration de suivi dédiée.",
-      "global_already_configured": "Les réglages de suivi par défaut sont déjà configurés.",
       "unknown_entry": "Cette configuration n'existe plus.",
       "reconfigure_successful": "La configuration a été mise à jour."
     }
