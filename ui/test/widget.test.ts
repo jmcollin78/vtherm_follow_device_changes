@@ -8,7 +8,7 @@
  * the policy was enabled.
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeHost } from "@vtherm/dashboard-sdk/testing";
 import type { PlacedEntry, ThermostatVisibilityContext } from "@vtherm/dashboard-sdk";
 
@@ -210,6 +210,25 @@ describe("the decisions shown", () => {
 });
 
 describe("the budget", () => {
+    /** The instant every countdown test is placed at. */
+    const PINNED_NOW = new Date("2026-12-04T15:00:00.000Z").getTime();
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.setSystemTime(PINNED_NOW);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    /** The whitespace-normalised text of the budget line. */
+    function line(element: HTMLElement): string {
+        return (element.shadowRoot?.querySelector(".budget")?.textContent ?? "")
+            .replace(/\s+/g, " ")
+            .trim();
+    }
+
     /** A budget as the integration publishes it. */
     function budget(consumed: number, maximum: number, exhausted = consumed >= maximum) {
         return {
@@ -297,6 +316,106 @@ describe("the budget", () => {
         expect(
             host.visible(entries, contextOf(host, { [BUDGET_ATTRIBUTE]: budget(1, 10) })),
         ).toHaveLength(0);
+    });
+
+    describe("the countdown to the next restore", () => {
+        /** A budget stating when it comes back, `inSeconds` from the pinned now. */
+        function restoring(
+            consumed: number,
+            maximum: number,
+            inSeconds: number,
+            exhausted = consumed >= maximum,
+        ) {
+            return {
+                ...budget(consumed, maximum, exhausted),
+                restore_at: new Date(PINNED_NOW + inSeconds * 1000).toISOString(),
+            };
+        }
+
+        it("states the time left before the next restore", async () => {
+            const element = await renderWidget({
+                [TRACE_ATTRIBUTE]: [],
+                [BUDGET_ATTRIBUTE]: restoring(3, 10, 252),
+            });
+            const text = line(element);
+            expect(text).toContain("4 min");
+            expect(text).toContain(en["widget.budget.restore"].replace("{time}", "4 min"));
+        });
+
+        it("floors the minutes rather than rounding them up", async () => {
+            // 59.9 s must not become "1 min": more than a minute must never be
+            // announced as less.
+            const element = await renderWidget({
+                [TRACE_ATTRIBUTE]: [],
+                [BUDGET_ATTRIBUTE]: restoring(3, 10, 59),
+            });
+            expect(line(element)).toContain(en["widget.budget.less_than_a_minute"]);
+        });
+
+        it("says nothing once the instant has passed", async () => {
+            const element = await renderWidget({
+                [TRACE_ATTRIBUTE]: [],
+                [BUDGET_ATTRIBUTE]: restoring(3, 10, -30, false),
+            });
+            const text = line(element);
+            expect(text).not.toContain(en["widget.budget.restore"].split("{time}")[0]);
+            expect(text).not.toContain("-");
+        });
+
+        it("renders no countdown when no instant is stated", async () => {
+            const element = await renderWidget({
+                [TRACE_ATTRIBUTE]: [],
+                [BUDGET_ATTRIBUTE]: { ...budget(3, 10), restore_at: null },
+            });
+            const text = line(element);
+            expect(text).toContain("3 / 10");
+            expect(text).not.toContain(en["widget.budget.restore"].split("{time}")[0]);
+            expect(text).not.toContain("Infinity");
+        });
+
+        it("renders no countdown for an unreadable instant", async () => {
+            const element = await renderWidget({
+                [TRACE_ATTRIBUTE]: [],
+                [BUDGET_ATTRIBUTE]: { ...budget(3, 10), restore_at: "not a date" },
+            });
+            const text = line(element);
+            expect(text).not.toContain(en["widget.budget.restore"].split("{time}")[0]);
+            expect(text).not.toContain("NaN");
+        });
+
+        it("follows the language of the interface", async () => {
+            const element = await renderWidget(
+                { [TRACE_ATTRIBUTE]: [], [BUDGET_ATTRIBUTE]: restoring(3, 10, 252) },
+                "fr",
+            );
+            expect(line(element)).toContain("4 min");
+            expect(line(element)).toContain(
+                fr["widget.budget.restore"].replace("{time}", "4 min"),
+            );
+        });
+
+        it("redraws as the time passes without any new state", async () => {
+            const element = await renderWidget({
+                [TRACE_ATTRIBUTE]: [],
+                [BUDGET_ATTRIBUTE]: restoring(3, 10, 252),
+            });
+            expect(line(element)).toContain("4 min");
+
+            await vi.advanceTimersByTimeAsync(61_000);
+
+            expect(line(element)).toContain("3 min");
+        });
+
+        it("leaves no timer behind when removed", async () => {
+            const element = await renderWidget({
+                [TRACE_ATTRIBUTE]: [],
+                [BUDGET_ATTRIBUTE]: restoring(3, 10, 252),
+            });
+            element.remove();
+            // A surviving timer would redraw a detached element and, in a
+            // long-lived dashboard, accumulate one per mount.
+            expect(vi.getTimerCount()).toBe(0);
+        });
     });
 });
 

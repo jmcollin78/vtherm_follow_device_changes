@@ -95,6 +95,23 @@ La remise à zéro ne restaure que le budget : elle ne jette aucune décision en
 pas déclenchée par les commandes de l'utilisateur, et un délai de 0 rétablit le comportement du
 core — le budget n'est alors restauré que par un geste utilisateur.
 
+**Le budget est visible là où il se consomme.** Une entrée refusée faute de budget, ou une
+fonctionnalité qui cesse de suivre au bout d'un moment, ne se diagnostique que si le compteur est
+affiché : le budget est donc publié à côté de la trace, sous son propre attribut du thermostat, et
+le widget de la vue d'ensemble affiche la consommation rapportée au maximum en la marquant épuisée
+quand elle l'est. L'état publié porte les comptes bruts et un drapeau d'épuisement, jamais un
+reste : la politique tolère un dépassement borné, donc un reste soustrait pourrait devenir négatif
+et aucun affichage ne doit pouvoir le montrer.
+
+**Le budget dit aussi quand il revient.** Un compte de ce qu'il reste répond à « ce changement
+peut-il être suivi ? » mais pas à « quand le suivi fonctionnera-t-il de nouveau ? », qui est la
+question que pose un budget épuisé. L'état publié porte donc également l'instant de la prochaine
+restauration par inactivité — un instant et non une durée restante, car une durée est déjà périmée
+au moment où l'état est lu — et le widget décompte jusqu'à cet instant en minutes entières,
+rafraîchi par sa propre horloge et non seulement quand une décision est prise. Quand aucune
+fenêtre n'est armée, le champ est absent et aucun décompte n'est affiché, plutôt qu'un zéro qui se
+lirait comme « expiré ».
+
 **Nouveau switch par thermostat**, créé pour chaque `thermostat_over_climate` dès que
 l'intégration est installée, rattaché à l'appareil du VTherm, à l'arrêt par défaut, et
 restaurant son état. Il adopte l'`entity_id` historique du switch du core via le registre des

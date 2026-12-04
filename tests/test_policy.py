@@ -38,6 +38,7 @@ from vtherm_api import (
 
 from custom_components.vtherm_follow_device_changes import factory, registry
 from custom_components.vtherm_follow_device_changes.const import (
+    ATTR_BUDGET,
     CONF_AMBIGUITY_STEP_RATIO,
     CONF_BUDGET_RESET_DELAY_SEC,
     CONF_CANDIDATE_DELAY_SEC,
@@ -1401,6 +1402,136 @@ async def test_an_unsent_command_does_not_arm_the_window(policy: Any) -> None:
 
     assert [r for r in _scheduled(manager.hass) if r["delay"] == 300] == []
     assert manager.budget.consumed == 0
+
+
+# ---------------------------------------------------------------------------
+# 14.1 — the instant of the next restore, remembered for publication
+# ---------------------------------------------------------------------------
+
+
+async def test_arming_the_window_states_when_it_ends(policy: Any) -> None:
+    """The published instant is the clock plus the period, not a duration."""
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+
+    _arm_budget_reset(manager)
+    assert manager.budget.restore_at == thermostat.now + timedelta(seconds=300)
+
+
+async def test_a_further_command_moves_the_instant(policy: Any) -> None:
+    """The window measures the time since the last induced command."""
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 5, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    first = manager.budget.restore_at
+    assert first is not None
+
+    thermostat.now += timedelta(seconds=60)
+    await manager.async_on_underlying_command_sent(_report(demand_id="demand-2"))
+
+    assert manager.budget.restore_at == first + timedelta(seconds=60)
+
+
+async def test_restoring_and_firing_leave_no_instant(policy: Any) -> None:
+    """A deadline that outlived its window would count down to nothing."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    timer = _arm_budget_reset(manager)
+    assert manager.budget.restore_at is not None
+
+    timer["action"](None)
+
+    assert manager.budget.restore_at is None
+
+
+async def test_a_cancelled_window_leaves_no_instant(policy: Any) -> None:
+    """The gesture restores the budget, so nothing is counted down to."""
+    manager, _ = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 2, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+    _arm_budget_reset(manager)
+    assert manager.budget.restore_at is not None
+
+    await manager.async_on_external_command(
+        ExternalCommandInfo(
+            kind=ExternalCommandKind.TEMPERATURE,
+            source=ExternalCommandSource.USER,
+            origin=None,
+            intention_revision=2,
+            monotonic=0.0,
+        )
+    )
+
+    assert manager.budget.restore_at is None
+
+
+async def test_a_zero_period_states_no_instant(policy: Any) -> None:
+    """No window is armed, so there is nothing to wait for."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 1, CONF_BUDGET_RESET_DELAY_SEC: 0})
+    await manager.async_on_underlying_command_sent(_report())
+
+    assert manager.budget.consumed == 1
+    assert manager.budget.restore_at is None
+
+
+async def test_a_naive_clock_withholds_the_instant(policy: Any) -> None:
+    """A naive ISO string would be read as local time by every browser."""
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    thermostat.now = datetime(2026, 12, 3, 12, 0, 0)  # noqa: DTZ001 — the point
+
+    await manager.async_on_underlying_command_sent(_report())
+
+    assert _arm_budget_reset(manager)
+    assert manager.budget.restore_at is None
+
+
+async def test_an_unusable_clock_withholds_the_instant(policy: Any) -> None:
+    """A thermostat publishing no clock cannot state a deadline either."""
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    thermostat.now = None
+
+    await manager.async_on_underlying_command_sent(_report())
+
+    assert _arm_budget_reset(manager)
+    assert manager.budget.restore_at is None
+
+
+async def test_the_published_budget_states_the_instant_as_iso(policy: Any) -> None:
+    """The attribute carries an ISO instant, and ``null`` while nothing is armed."""
+    manager, thermostat = policy(
+        {CONF_MAX_INDUCED_COMMANDS: 3, CONF_BUDGET_RESET_DELAY_SEC: 300}
+    )
+    await manager.async_on_underlying_command_sent(_report())
+
+    attributes: dict[str, Any] = {}
+    manager.add_custom_attributes(attributes)
+
+    published = attributes[ATTR_BUDGET]
+    assert published["restore_at"] == (
+        thermostat.now + timedelta(seconds=300)
+    ).isoformat()
+    assert "restore_at" in published
+
+
+async def test_no_armed_window_publishes_a_null_instant(policy: Any) -> None:
+    """``None``, never a zero a reader would take for "already expired"."""
+    manager, _ = policy({CONF_MAX_INDUCED_COMMANDS: 3})
+    await manager.hass.async_drain()
+
+    attributes: dict[str, Any] = {}
+    manager.add_custom_attributes(attributes)
+
+    assert attributes[ATTR_BUDGET]["restore_at"] is None
 
 
 async def test_a_budget_of_ten_allows_ten_commands(policy: Any) -> None:

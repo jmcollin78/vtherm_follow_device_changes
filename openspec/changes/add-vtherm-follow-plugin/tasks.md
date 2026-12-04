@@ -508,6 +508,22 @@ Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc 
 - [x] 13.4 Cover the rendering in `ui/test/widget.test.ts`: the line shows the consumed count against the maximum; the exhausted marker appears once the count reaches the maximum; a count above the maximum still renders both published numbers and no negative; an absent budget renders the missing value and not a zero. Run `tsc --noEmit`.
 - [x] 13.5 Document the display in `README.md` (the widget paragraph and the settings table, keeping the unit cell equal to `ConfigField.unit`), rebuild the bundle with `npm run build`, re-pin `EXPECTED_SHA256` in `tests/test_bundle.py` after two identical builds, and run the full Python and UI suites.
 
+## 14. Time left before the budget is restored
+
+> Un budget publié sans échéance dit « il en reste 3 », pas « ils reviennent dans 4 minutes ».
+> L'échéance n'était nulle part : `_rearm_budget_reset` ne gardait que le jeton
+> `async_call_later`, qui ne dit rien de l'instant visé. La décision 10a publie donc un
+> `restore_at` ISO — un instant, jamais une durée restante, qui serait périmée dès la lecture
+> de l'attribut — et le widget en déduit un décompte en minutes entières, rafraîchi par sa
+> propre horloge plutôt qu'au gré des décisions.
+
+- [x] 14.1 Remember the deadline: add `restore_at: datetime | None` to `BudgetState` beside `counted_demands`, written in `_rearm_budget_reset` by the new `_budget_deadline(delay)` helper (the shared thermostat clock plus the period, at the same instant the timer is armed), and cleared in `_cancel_budget_reset` and in `_restore_budget_on_inactivity` — which the gesture rearm and the timer callback both reach. It lives on the state and not on the manager because `as_dict()` has no access to it. Withhold it when `_now()` returns `None` or a naive datetime: a naive ISO string would be parsed as local time by every browser, so no deadline is better than a wrong one.
+- [x] 14.2 Publish it: add `restore_at` to `BudgetState.as_dict()` as an ISO instant or `None`, and document in the `as_dict` and field docstrings that the field is an instant and never a duration, and that `None` means "no window armed" rather than "expired". Prove in `tests/test_policy.py` that arming states the instant, that firing, cancelling and the gesture rearm leave `None`, that a zero period and an untouched budget state `None`, that the instant moves when a further counted send re-arms the window, that a naive or unusable clock publishes `None`, and that the attribute carries the ISO form.
+- [x] 14.3 Republish on every change of the deadline: the three paths of 13.2 already nudge the state refresh, so verify with the existing tests that the deadline travels with them — the rearm and the reset must publish `None`, and the re-arm after a new command must publish the new instant rather than the previous one.
+- [x] 14.4 Read the instant in `ui/src/widget.ts`: extend `PublishedBudget` with `restoreAt` and keep `budgetOf` strict — an absent, `null` or non-string `restore_at` means "no countdown", never a zero or an infinite one. Add `countdownMinutes(iso, now)` and `formatMinutes(minutes, language)` to `ui/src/format.ts`: the first returns floored whole minutes, `0` under a minute, and `undefined` once the instant has passed or the value is unreadable (clamped at zero, never negative); the second formats with `Intl` so the unit is abbreviated in the user's language. The label itself stays in the catalogue, which `format.ts` does not own. Add the EN and FR strings to `ui/src/translations.ts`, wording with "equipment(s)" and no term reserved by `tests/test_trace.py`.
+- [x] 14.5 Render and tick: show the countdown inside the budget line when the instant is stated, schedule a single timer at the next whole-minute boundary before the deadline (never a one-second poll), reschedule only when the deadline changes, and clear the timer in `disconnectedCallback` so a removed widget leaves nothing behind. Cover it in `ui/test/widget.test.ts` with fake timers: the countdown is rendered, it decreases when time advances without any new state, a past deadline renders nothing rather than a negative, an absent `restore_at` renders no countdown, and an unparseable value is treated as absent.
+- [x] 14.6 Document the countdown in `README.md` next to the budget paragraph, rebuild the bundle with prettier applied first, run `npm run build` twice, re-pin `EXPECTED_SHA256` in `tests/test_bundle.py`, and run the full Python and UI suites.
+
 ## Workflow follow-up
 
 - Archive the change after review approval.
@@ -737,3 +753,30 @@ Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc 
   identiques) et `EXPECTED_SHA256` mis à jour. Suite complète : 305 tests Python
   verts, 112 tests UI verts, `tsc --noEmit` propre, `openspec validate` valide
   avec le seul avertissement pré-existant de `follow-config-card`.
+- **2026-12-04** — Section 14 terminée et vérifiée (86/88 tâches ; restent 8.2 et
+  11.8, qui exigent une instance HA réelle). Le budget publié porte désormais un
+  cinquième champ, `restore_at`, écrit sur `BudgetState` et non sur le manager
+  parce que `as_dict()` n'y a pas accès. C'est un **instant ISO, jamais une durée
+  restante** : l'attribut est un instantané, donc un « reste » calculé à la
+  publication est déjà faux à la lecture. Il vaut `None` quand aucune fenêtre
+  n'est armée — période à 0, budget intact, ou horloge sans fuseau, car une chaîne
+  ISO naïve serait lue comme heure locale par le navigateur — et il est effacé
+  par `_cancel_budget_reset` et par `_restore_budget_on_inactivity`, que le
+  réarmement par geste et le callback du minuteur traversent tous deux. Le widget
+  en déduit `countdownMinutes` (minutes tronquées, jamais arrondies au-dessus,
+  `undefined` dès que l'instant est passé) et affiche « prochain rétablissement
+  dans 4 min », ou « moins d'une minute » sous la minute pour éviter un `0 min`
+  qui se lirait comme expiré. Aucun décompte quand l'instant est absent ou
+  illisible. Le décompte est le seul chiffre du widget qui bouge sans changement
+  d'état : un minuteur unique est donc armé sur la **frontière de minute** où le
+  libellé change, pas un sondage à la seconde, et il est annulé au démontage.
+  **Preuve par mutation** : désactiver le tick fait tomber 1 test, ne pas annuler
+  le minuteur au démontage 1, arrondir au lieu de tronquer 1, retirer la borne
+  zéro 1, inventer une échéance quand elle est absente 3 ; côté Python, garder
+  l'échéance après le reset fait tomber 1 test et publier une échéance naïve
+  également 1.
+  Un test existant de `tests/test_trace.py` énumérait les types autorisés et a dû
+  accepter `None`. Le bundle est reconstruit (empreinte `1b7a83f5…1e84a`, deux
+  builds identiques) et `EXPECTED_SHA256` mis à jour. Suite complète : 314 tests
+  Python verts, 120 tests UI verts, `tsc --noEmit` propre, `openspec validate`
+  valide avec le seul avertissement pré-existant de `follow-config-card`.

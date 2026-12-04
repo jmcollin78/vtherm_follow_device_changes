@@ -431,9 +431,11 @@ async def test_an_overshoot_publishes_no_negative_quantity(hass: Any) -> None:
     assert published["maximum"] == 2
     assert published["exhausted"] is True
     assert all(
-        isinstance(value, (int, bool, str))
-        and not (isinstance(value, int) and value < 0)
+        isinstance(value, (int, bool, str)) or value is None
         for value in published.values()
+    ), published
+    assert all(
+        not (isinstance(value, int) and value < 0) for value in published.values()
     ), published
 
 

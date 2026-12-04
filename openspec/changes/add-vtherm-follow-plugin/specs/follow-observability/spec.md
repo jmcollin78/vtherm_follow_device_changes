@@ -4,8 +4,9 @@
 
 Records, for a bounded recent period, what the policy decided for every change it saw, and
 shows those real verdicts and the state of the induced-command budget on the thermostat
-overview so that a user can tell why a value reported by the equipment was or was not
-followed, and how much of its loop protection is left.
+overview — including the time left before that budget is restored — so that a user can tell
+why a value reported by the equipment was or was not followed, how much of its loop
+protection is left, and when it comes back.
 
 ## ADDED Requirements
 
@@ -81,14 +82,40 @@ when the policy is disabled or removed.
 
 The induced-command budget state SHALL be readable from the thermostat state under its own
 attribute key of this integration. It SHALL expose the consumed count, the maximum, whether
-the budget is exhausted and the current reason, and SHALL NOT expose a precomputed remainder.
+the budget is exhausted, the current reason and, while an inactivity window is armed, the
+instant of the next restore. It SHALL NOT expose a precomputed remainder, nor a precomputed
+remaining time.
 
 #### Scenario: Budget carries the counts and the reason
 
 - **WHEN** the budget state is published
 - **THEN** it carries the consumed count, the maximum, the exhausted flag and the reason
 - **AND** it carries no precomputed remainder
+- **AND** it carries no precomputed remaining time
 - **AND** no display can derive a negative quantity from an accepted overshoot
+
+#### Scenario: Budget states when the next restore happens
+
+- **GIVEN** a consumed budget with an inactivity window armed
+- **WHEN** the budget state is published
+- **THEN** it carries the instant at which the budget will be restored
+- **AND** it carries that instant rather than a remaining duration
+- **AND** the instant is stated by the integration, not derived by the reader from the period
+
+#### Scenario: No restore instant while no window is armed
+
+- **GIVEN** a thermostat whose budget is untouched, or whose inactivity period is zero
+- **WHEN** the budget state is published
+- **THEN** the budget is still published
+- **AND** it states no restore instant
+- **AND** it does not state an instant that has already passed
+
+#### Scenario: Restoring or rearming withdraws the stale instant
+
+- **GIVEN** a published budget carrying a restore instant
+- **WHEN** the budget is restored or the window is disarmed without a new window being armed
+- **THEN** the published budget states no restore instant
+- **AND** no instant from the previous window survives the change
 
 #### Scenario: Budget present while the policy is enabled
 
@@ -122,6 +149,7 @@ the budget is exhausted and the current reason, and SHALL NOT expose a precomput
 - **GIVEN** an exhausted published budget
 - **WHEN** the budget is rearmed on an external command
 - **THEN** the published budget reports the rearmed state and its reason
+- **AND** the published budget states no restore instant
 - **AND** no decision entry is recorded for the rearm alone
 
 ### Requirement: Overview widget shows real verdicts
@@ -170,6 +198,28 @@ an invented one.
 - **WHEN** the widget is shown
 - **THEN** it displays a missing value explicitly
 - **AND** it does not display a zero budget
+
+#### Scenario: Widget counts down to the next restore
+
+- **GIVEN** a published budget carrying a restore instant in the future
+- **WHEN** the widget is shown
+- **THEN** it displays the time left before that restore, alongside the counts
+- **AND** the time left is derived from the instant the integration stated
+- **AND** it is refreshed as the time passes, not only when the next decision is taken
+
+#### Scenario: The countdown never shows a negative time
+
+- **GIVEN** a published budget whose restore instant has just passed
+- **WHEN** the widget is shown before the new budget state arrives
+- **THEN** the time left reads as nothing left rather than a negative duration
+- **AND** no quantity grows as the instant recedes
+
+#### Scenario: No countdown while no window is armed
+
+- **GIVEN** a published budget stating no restore instant
+- **WHEN** the widget is shown
+- **THEN** it displays no countdown
+- **AND** it does not display a zero or an infinite time left
 
 #### Scenario: Dashboard entry identifier resolves to the thermostat state
 

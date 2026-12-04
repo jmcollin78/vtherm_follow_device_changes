@@ -54,6 +54,55 @@ export function formatSeconds(seconds: number, language: string | undefined): st
 }
 
 /**
+ * The whole minutes left before an instant, floored and clamped at zero.
+ *
+ * The countdown is stated in floored minutes rather than in seconds: the budget
+ * is restored after a period the user configured in seconds, but a label that
+ * moved every second would make the widget redraw sixty times more often for a
+ * precision nobody reads. Flooring rather than rounding is deliberate — "3 min"
+ * must never be shown while more than three minutes remain.
+ *
+ * The result is a count, never a formatted string: the label belongs to the
+ * catalogue, which this module does not own.
+ *
+ * @param iso - The instant the wait ends, as the integration published it.
+ * @param now - The current instant, in milliseconds, injected so a test can
+ *   place it.
+ * @returns `0` when less than a minute remains but the instant has not passed,
+ *   and `undefined` once it has passed or the value is unreadable — there is
+ *   then nothing left to wait for, and a negative count is not a thing to show.
+ */
+export function countdownMinutes(iso: string, now: number = Date.now()): number | undefined {
+    const due = new Date(iso);
+    if (Number.isNaN(due.getTime())) {
+        return undefined;
+    }
+    const seconds = Math.floor((due.getTime() - now) / 1000);
+    if (seconds <= 0) {
+        return undefined;
+    }
+    return Math.floor(seconds / 60);
+}
+
+/**
+ * Format a whole number of minutes, with its unit in the language of the user.
+ *
+ * The unit goes to `Intl` rather than being appended, so it is abbreviated in the
+ * user's language and not in the language of the source code.
+ *
+ * @param minutes - The duration, already whole.
+ * @param language - The language of the interface.
+ */
+export function formatMinutes(minutes: number, language: string | undefined): string {
+    return new Intl.NumberFormat(language, {
+        style: "unit",
+        unit: "minute",
+        unitDisplay: "short",
+        maximumFractionDigits: 0,
+    }).format(minutes);
+}
+
+/**
  * Format a setpoint, with the unit of the instance when it is known.
  *
  * The unit is not guessed: Home Assistant publishes the temperature unit of the

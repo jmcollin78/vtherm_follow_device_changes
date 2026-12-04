@@ -90,6 +90,14 @@ consumed count against the maximum, marking it exhausted when it is spent. The p
 carries the raw counts and an exhausted flag, never a remainder: the policy tolerates a bounded
 overshoot, so a remainder could go negative and no display should ever be able to show that.
 
+**The budget says when it comes back.** A count of what is left answers "can this change be
+followed?" but not "when does following work again?", which is the question an exhausted budget
+raises. The published state therefore also carries the instant of the next inactivity restore —
+an instant and not a remaining duration, because a duration is already stale when the state is
+read — and the widget counts down to it in whole minutes, refreshed by its own clock rather than
+only when a decision happens to be taken. When no window is armed the field is absent and no
+countdown is shown, rather than a zero that would read as "expired".
+
 **New per-thermostat switch**, created for every `thermostat_over_climate` as soon as the
 integration is set up, attached to the VTherm device, off by default, restoring its state.
 It is hosted by the thermostat's own dedicated entry while that entry is loaded, otherwise by

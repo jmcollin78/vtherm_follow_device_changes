@@ -154,6 +154,16 @@ class BudgetState:
     maximum: int = 0
     reason: str = BUDGET_REASON_AVAILABLE
     counted_demands: set[str] = field(default_factory=set)
+    restore_at: datetime | None = None
+    """When the inactivity reset will give the budget back, if a window is armed.
+
+    Stored as an aware instant rather than as a remaining duration: the budget is
+    published as a snapshot, and a duration computed at publish time is already
+    wrong when the state is read. ``None`` means no window is armed — the reset is
+    disabled, or the budget is untouched — which is a third fact distinct from
+    "spent" and from "full", so it is published as an absent value and never as a
+    zero that a reader would take for "expired".
+    """
     """Demand identifiers already charged for the current budget period.
 
     The unit of the budget is the demand, not the command it produces: one demand
@@ -178,12 +188,18 @@ class BudgetState:
         could be negative and any display of it would be wrong. ``exhausted`` is
         stated here rather than left to the reader because ``maximum == 0`` already
         means a spent budget, a rule the manager owns.
+
+        ``restore_at`` answers the other question — "when does it come back?" — and
+        is published as an ISO instant, never as a remaining duration, for the same
+        snapshot reason. It is ``None`` while no window is armed rather than a zero
+        a reader would take for "expired".
         """
         return {
             "consumed": self.consumed,
             "maximum": self.maximum,
             "exhausted": self.exhausted,
             "reason": self.reason,
+            "restore_at": None if self.restore_at is None else self.restore_at.isoformat(),
         }
 
 
@@ -468,6 +484,7 @@ class FollowManager:
 
     def _cancel_budget_reset(self) -> None:
         """Disarm the inactivity reset, if one is armed."""
+        self._budget.restore_at = None
         cancel = self._budget_reset_cancel
         self._budget_reset_cancel = None
         if cancel is None:
@@ -507,6 +524,22 @@ class FollowManager:
             self._restore_budget_on_inactivity()
 
         self._budget_reset_cancel = async_call_later(self._hass, delay, _fire)
+        self._budget.restore_at = self._budget_deadline(delay)
+
+    def _budget_deadline(self, delay: int) -> datetime | None:
+        """Return when a window of ``delay`` seconds armed now will end.
+
+        The instant is derived from the shared thermostat clock, the same one the
+        trace is stamped with, so that the published deadline and the recorded
+        decisions agree. A clock that cannot state an offset publishes nothing: a
+        naive ISO string would be parsed by every browser as local time, and a
+        countdown built from it would be wrong by the installation's offset —
+        worse than no countdown at all.
+        """
+        now = self._now()
+        if now is None or now.tzinfo is None:
+            return None
+        return now + timedelta(seconds=delay)
 
     def _restore_budget_on_inactivity(self) -> None:
         """Restore the budget — and only the budget — once the period elapsed.
@@ -518,6 +551,7 @@ class FollowManager:
         self._budget.consumed = 0
         self._budget.counted_demands.clear()
         self._budget.reason = BUDGET_REASON_AVAILABLE
+        self._budget.restore_at = None
         _LOGGER.debug(
             "%s - follow budget restored after a period without an induced command",
             self._thermostat,

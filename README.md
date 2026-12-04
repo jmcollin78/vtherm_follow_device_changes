@@ -210,6 +210,17 @@ subtracted remainder could be negative. A thermostat whose state carries no budg
 shows a missing value, not a zero — "nothing published" and "nothing spent" are two
 different facts.
 
+While an inactivity window is armed the line also states when the budget comes
+back: `next restore in 4 min`, counted down to the instant the integration
+publishes. The instant is published rather than a remaining duration, because a
+duration would already be stale by the time the state is read; the widget derives
+the minutes itself and redraws at the boundary where the label changes, so the
+countdown advances without waiting for the next decision. Minutes are floored, and
+under a minute the line says "less than a minute" rather than `0 min`. Once the
+instant has passed — the state not yet republished — the countdown disappears
+instead of going negative, and when no window is armed the line shows the budget
+alone rather than a countdown to nothing.
+
 ## Accepted limitations
 
 Four behaviours are deliberate, and knowing them saves a confusing diagnosis.

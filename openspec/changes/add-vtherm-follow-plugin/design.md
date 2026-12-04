@@ -206,6 +206,15 @@ rearm, and a configuration change that alters the maximum. Each nudges the same 
 refresh the verdict path uses, so a reset is visible in the dashboard at once instead of on the
 next decision.
 
+The timer token is the only handle the manager keeps today, and a token says nothing about
+*when* the window ends. The deadline is therefore stored next to it: `_budget_reset_at`, an
+aware `datetime` written from the same clock the trace uses when the window is armed, cleared
+when the window is disarmed, when it fires, and on the gesture rearm. It is published as an ISO
+instant (see 10a) rather than as a remaining duration, because a duration computed at publish
+time is wrong the moment the state is read: the attribute is a snapshot, and only the
+deadline stays true inside it. Storing the deadline also removes the need for any reader to
+re-derive it from the period, which would turn a printed setting into a rule.
+
 ### 5. Debounce as an `asyncio` timer plus a preset-expiration hold
 
 The candidate is applied by a scheduled callback after `candidate_delay_sec`. A repeated
@@ -363,17 +372,43 @@ than merely unrendered, so every present and future client is safe by constructi
 computed on the manager, where `max_induced_commands = 0` already means "feature disabled,
 budget spent", so the client never has to re-derive that rule and never renders 0/0 as available.
 
-The client's display is therefore the consumed count against the maximum, plus an exhausted
-marker driven by the published flag. Nothing is computed that Python did not state.
+A fifth field joins the four while an inactivity window is armed: `restore_at`, the ISO instant
+of the next restore, `null` when no window is armed. It is an instant and not a remaining
+duration for the same reason the remainder is withheld: the attribute is a snapshot, so a
+duration computed at publish time is already wrong when the state is read, and only an instant
+stays true inside it. Deriving the deadline in the client from `budget_reset_delay_sec` is
+rejected outright — it would read a printed setting as a rule, and be wrong on every path that
+arms the window from a different starting point. The field is written from the clock the trace
+already uses, and only when that clock carries a timezone: a naive ISO string would be parsed by
+a browser as local time, so on a clock without an offset the deadline is withheld and the widget
+shows no countdown. A missing countdown on an unusable clock is worth more than a wrong one.
 
-Cost: one more synchronous dict built in the same attribute callback, and one more reason to keep
-that callback contained. Both are negligible next to the trace serialization it already does.
+The client's display is therefore the consumed count against the maximum, plus an exhausted
+marker driven by the published flag, plus the time left before `restore_at` when it is stated.
+Nothing is computed that Python did not state, except the one subtraction the instant exists
+for — and it is clamped at zero, because a state read a moment after the deadline must read as
+nothing left rather than as a negative duration.
+
+That subtraction needs a clock that advances, which no published attribute provides: a countdown
+rendered once would freeze until the next state change. The widget therefore schedules its own
+tick at the instant the displayed value actually changes — the next whole minute before the
+deadline, since the countdown is stated in floored minutes — rather than polling every second
+for a number that only moves once a minute. Under a minute the label is "less than a minute"
+rather than "0 min", which would read as expired while the window is still running. The timer is
+cleared with the element, so a removed widget leaves no interval behind.
+
+Cost: one more field in a dict already built synchronously, one `datetime` per armed window, and
+one timer per mounted widget. Both are negligible next to the trace serialization, and the
+timer only reschedules when the deadline it is counting to changes.
 
 Rejected alternative: a single combined attribute carrying the trace and the budget. It would
 couple two independent lifetimes — the trace survives a budget reset, the budget changes on paths
 that record no entry — and would force every trace reader to ignore a section it does not need.
 Rejected too: publishing the remainder instead of the flag. It moves a domain rule into the
-client, and the overshoot makes the value ambiguous exactly where it matters most.
+client, and the overshoot makes the value ambiguous exactly where it matters most. Rejected
+also: publishing `reset_in_sec` and letting the client tick it down. The value is stale on
+arrival, and a client that trusted it would drift by exactly the time the dashboard spent
+processing the state.
 
 ### 11. The diagram is a pure function of the draft
 

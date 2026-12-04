@@ -23,7 +23,13 @@ import { getEntryEntities } from "@vtherm/dashboard-sdk";
 import { property } from "lit/decorators.js";
 
 import { defineElement, FollowElement } from "./base.js";
-import { formatClock, formatNumber, missing } from "./format.js";
+import {
+    countdownMinutes,
+    formatClock,
+    formatMinutes,
+    formatNumber,
+    missing,
+} from "./format.js";
 import { BUDGET_ATTRIBUTE, TRACE_ATTRIBUTE, isVerdict, type Verdict } from "./keys.js";
 import type { MessageKey } from "./translations.js";
 
@@ -51,10 +57,15 @@ interface PublishedBudget {
     readonly exhausted: boolean;
     /** Why the budget stopped consuming, as a stable code. */
     readonly reason: string;
+    /** When the inactivity reset gives the budget back, or `undefined`. */
+    readonly restoreAt?: string;
 }
 
 /** The most recent decisions shown; the rest are summarised. */
 const SHOWN = 5;
+
+/** How many milliseconds a minute holds, for the countdown's next redraw. */
+const MILLIS_PER_MINUTE = 60_000;
 
 /**
  * The widget of the last decisions of a thermostat.
@@ -71,6 +82,67 @@ export class FollowWidget extends FollowElement {
     override willUpdate(): void {
         this.syncLanguage();
     }
+
+    override disconnectedCallback(): void {
+        this.cancelTick();
+        super.disconnectedCallback();
+    }
+
+    override updated(): void {
+        this.scheduleTick();
+    }
+
+    /**
+     * Redraw when the displayed countdown actually changes.
+     *
+     * The countdown is the one value of the widget that moves without any state
+     * change: a rendered "4 min" would sit there frozen until the next decision.
+     * No published attribute carries a clock, so the widget owns a timer — but one
+     * aligned to the minute boundary the label is stated at, not a poll every
+     * second for a number that moves once a minute. The timer is cleared and
+     * recomputed on every update, so a changed deadline schedules once, and a
+     * widget removed from the dashboard leaves nothing running.
+     */
+    private scheduleTick(): void {
+        this.cancelTick();
+        const budget = this.budget();
+        const restoreAt = budget?.restoreAt;
+        if (restoreAt === undefined) {
+            return;
+        }
+        const now = this.nowMillis();
+        const due = new Date(restoreAt).getTime();
+        if (Number.isNaN(due) || due <= now) {
+            return;
+        }
+        const floor = countdownMinutes(restoreAt, now);
+        if (floor === undefined) {
+            return;
+        }
+        // The next moment the whole-minute label changes: when the minute count
+        // drops, or when it falls under a minute, whichever comes first.
+        const remaining = due - now;
+        const msToNextChange =
+            floor === 0 ? remaining : remaining - floor * MILLIS_PER_MINUTE + 1;
+        this.#tick = window.setTimeout(
+            () => {
+                this.#tick = undefined;
+                this.requestUpdate();
+            },
+            Math.max(1, msToNextChange),
+        );
+    }
+
+    /** Stop the countdown timer, if one is running. */
+    private cancelTick(): void {
+        if (this.#tick !== undefined) {
+            window.clearTimeout(this.#tick);
+            this.#tick = undefined;
+        }
+    }
+
+    /** The pending countdown redraw, if any. */
+    #tick: number | undefined;
 
     override render(): TemplateResult {
         const entries = this.entries();
@@ -100,14 +172,15 @@ export class FollowWidget extends FollowElement {
      * The consumed budget against its maximum, or an explicit missing value.
      *
      * The line is rendered from the published facts only: the two counts are
-     * shown as they are, and the exhausted marker is driven by the flag the
-     * manager computed. No remainder is ever computed here — the policy accepts a
-     * bounded overshoot, so a subtraction could go negative and any display of it
-     * would be wrong.
+     * shown as they are, the exhausted marker is driven by the flag the manager
+     * computed, and the countdown is derived from the instant the manager stated.
+     * No remainder is ever computed here — the policy accepts a bounded overshoot,
+     * so a subtraction could go negative and any display of it would be wrong.
      *
      * A thermostat whose state carries no budget attribute renders the placeholder
      * rather than a zero: "no budget published" and "nothing consumed" are two
-     * different facts.
+     * different facts. No countdown is rendered when no restore instant is stated,
+     * because a zero there would read as "already expired".
      */
     private budgetLine(): TemplateResult | typeof nothing {
         const budget = this.budget();
@@ -125,9 +198,40 @@ export class FollowWidget extends FollowElement {
                     ? html`<span class="exhausted">${this.t("widget.budget.exhausted")}</span>`
                     : nothing
             }
+            ${this.countdown(budget)}
         </p>`;
     }
 
+    /**
+     * The time left before the next restore, or nothing when none is stated.
+     *
+     * The instant comes from the integration; the number of minutes is the one
+     * subtraction the instant exists for, and it is clamped at zero by the
+     * formatter, so a state read a moment after the deadline counts down no
+     * further.
+     */
+    private countdown(budget: PublishedBudget): TemplateResult | typeof nothing {
+        const restoreAt = budget.restoreAt;
+        if (restoreAt === undefined) {
+            return nothing;
+        }
+        const minutes = countdownMinutes(restoreAt, this.nowMillis());
+        if (minutes === undefined) {
+            return nothing;
+        }
+        const time =
+            minutes === 0
+                ? this.t("widget.budget.less_than_a_minute")
+                : formatMinutes(minutes, this.locale);
+        return html`<span class="restore">
+            ${this.t("widget.budget.restore", { time })}
+        </span>`;
+    }
+
+    /** The instant the countdown is computed against, injected so a test can place it. */
+    protected nowMillis(): number {
+        return Date.now();
+    }
     /** The budget published for this thermostat, or `undefined` when absent. */
     private budget(): PublishedBudget | undefined {
         const hass = this.hass;
@@ -244,6 +348,10 @@ export class FollowWidget extends FollowElement {
         .exhausted {
             margin-inline-start: 6px;
         }
+        .restore {
+            margin-inline-start: 6px;
+            opacity: 0.8;
+        }
         .entries {
             width: 100%;
             text-align: start;
@@ -295,6 +403,12 @@ export type { Verdict };
  * Both counts must be finite numbers and the flag a boolean: a partially
  * published budget is treated as absent rather than guessed at, so the widget
  * shows the placeholder instead of a number the integration never stated.
+ *
+ * `restore_at` is optional and purely additive: `null`, a missing key or a value
+ * that is not a string all mean "no countdown", never a zero or an infinite time
+ * left. A deadline the reader cannot parse is treated the same way by the
+ * formatter, so an unreadable instant degrades to no countdown rather than to a
+ * wrong one.
  */
 function budgetOf(value: unknown): PublishedBudget | undefined {
     if (typeof value !== "object" || value === null) {
@@ -313,10 +427,12 @@ function budgetOf(value: unknown): PublishedBudget | undefined {
     ) {
         return undefined;
     }
+    const restoreAt = record["restore_at"];
     return {
         consumed,
         maximum,
         exhausted,
         reason: typeof record["reason"] === "string" ? record["reason"] : "",
+        ...(typeof restoreAt === "string" ? { restoreAt } : {}),
     };
 }

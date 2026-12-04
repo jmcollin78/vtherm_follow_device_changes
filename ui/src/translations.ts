@@ -30,6 +30,8 @@ export const en = {
     "widget.more": "{count} earlier decisions",
     "widget.budget": "Budget",
     "widget.budget.exhausted": "exhausted",
+    "widget.budget.restore": "next restore in {time}",
+    "widget.budget.less_than_a_minute": "less than a minute",
 
     // -- Configuration card -------------------------------------------------
     "config.title": "Follow device changes",
@@ -138,6 +140,8 @@ export const fr = {
     "widget.more": "{count} décisions plus anciennes",
     "widget.budget": "Budget",
     "widget.budget.exhausted": "épuisé",
+    "widget.budget.restore": "prochain rétablissement dans {time}",
+    "widget.budget.less_than_a_minute": "moins d'une minute",
 
     "config.title": "Suivi des changements d'équipement",
     "config.intro":
