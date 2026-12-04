@@ -273,6 +273,32 @@ anything.
 - **AND** both keys are reported as faulty
 - **AND** no value is written
 
+### Requirement: Bounded inactivity period for the budget reset
+
+The period after which the policy restores its induced-command budget SHALL be a declared
+setting expressed in seconds, its declaration SHALL accept zero as the value that disables the
+automatic reset, and it SHALL appear in the same field table as every other setting so that both
+configuration forms and the programmatic write path accept it without any separate declaration.
+
+#### Scenario: The period is offered by every configuration path
+
+- **WHEN** a configuration form or the options form is built
+- **THEN** the inactivity period is offered with its declared default and bounds
+- **AND** a programmatic write accepts it like any other declared setting
+
+#### Scenario: The period can be disabled
+
+- **GIVEN** a configured inactivity period
+- **WHEN** the user sets it to zero
+- **THEN** the value is accepted and stored
+- **AND** the automatic reset of the budget is disabled
+
+#### Scenario: Period above its bound refused
+
+- **WHEN** a user enters an inactivity period above the declared maximum
+- **THEN** the value is refused as out of range
+- **AND** the previous value is kept
+
 ### Requirement: Debounce delay bounded by the hold limit of the thermostat
 
 The debounce delay setting SHALL be bounded to the maximum duration for which the thermostat

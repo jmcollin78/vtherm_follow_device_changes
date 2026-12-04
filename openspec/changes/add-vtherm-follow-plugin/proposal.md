@@ -3,9 +3,9 @@
 ## Why
 
 Versatile Thermostat currently owns the "follow underlying temp change" policy inside its
-core: the 5 s debounce, the 15 s post-OFF window, the shared budget of 3 induced commands,
-the echo detection and the HVAC-mode adoption are hard-coded in `thermostat_climate.py`,
-`underlyings.py` and `switch.py`. The core study
+core: the 5 s debounce, the 15 s post-OFF window, the shared budget of 3 induced commands — never
+restored except by a user gesture — the echo detection and the HVAC-mode adoption are
+hard-coded in `thermostat_climate.py`, `underlyings.py` and `switch.py`. The core study
 (`follow-underlying-extraction-study.md`) concluded that this policy must leave the core and
 that the core must keep only the effective-state calculation, the protections and the device
 dispatch.
@@ -45,16 +45,32 @@ Resolution is `dedicated` → `global` → built-in defaults, so an effective va
 exists.
 
 **New settings.** Every constant the core hard-coded becomes a declared configuration field,
-validated by one shared field table consumed by the config flow, the options flow and the
-WebSocket write path:
+plus one period the core never had, all validated by one shared field table consumed by the
+config flow, the options flow and the WebSocket write path:
 
-| Setting                          | Replaces                     | Default | Bounds                               |
-| -------------------------------- | ---------------------------- | ------- | ------------------------------------ |
-| `candidate_delay_sec`            | 5 s debounce                 | 5       | 1 – 30 (30 s is the core hold limit) |
-| `off_settle_delay_sec`           | 15 s post-OFF window         | 15      | 0 – 120                              |
-| `max_induced_commands`           | shared budget of 3           | 3       | 0 – 20                               |
-| `ambiguity_step_ratio`           | one-step ambiguity tolerance | 1       | 0 – 5                                |
-| `restart_candidate_on_duplicate` | duplicate silently ignored   | false   | —                                    |
+| Setting                          | Replaces                        | Default | Bounds                               |
+| -------------------------------- | ------------------------------- | ------- | ------------------------------------ |
+| `candidate_delay_sec`            | 5 s debounce                    | 5       | 1 – 30 (30 s is the core hold limit) |
+| `off_settle_delay_sec`           | 15 s post-OFF window            | 15      | 0 – 120                              |
+| `max_induced_commands`           | shared budget of 3              | 10      | 0 – 20                               |
+| `budget_reset_delay_sec`         | budget restored by gesture only | 300     | 0 – 3600 (0 disables the reset)      |
+| `ambiguity_step_ratio`           | one-step ambiguity tolerance    | 1       | 0 – 5                                |
+| `restart_candidate_on_duplicate` | duplicate silently ignored      | false   | —                                    |
+
+Two defaults deliberately depart from the values the core hard-codes, because the core's budget
+of 3 induced commands proved too restrictive in practice:
+
+- the budget defaults to **10** instead of 3, so an ordinary follow session — a few successive
+  setpoint corrections on an equipment that lags — is not cut short;
+- the budget is **restored by itself** after a configured period without any induced command
+  (`budget_reset_delay_sec`, 300 s by default), instead of being restorable only by a new user
+  gesture. A thermostat the user has not touched for five minutes is not in a loop, so keeping
+  the budget spent protects against nothing and silently disables the feature for the rest of
+  the day.
+
+The reset only ever restores the budget: it does not discard a pending decision, it is not
+triggered by the user's own commands, and a delay of 0 restores the core's behaviour — the
+budget is then only restored by a user gesture.
 
 **New per-thermostat switch**, created for every `thermostat_over_climate` as soon as the
 integration is set up, attached to the VTherm device, off by default, restoring its state.
@@ -67,9 +83,10 @@ preserved.
 **New policy engine.** The plugin implements the follow rules on top of the published
 contracts: echo and ambiguity filtering against `last_sent_temperature`, real compiled-state
 transitions for HVAC modes, cross-underlying alignment, the post-OFF window from
-`last_off_sent_at`, a bounded debounce held against timed-preset expiration, and an
-after-send command budget. It never writes a core cache and never recalculates the effective
-state.
+`last_off_sent_at`, a bounded debounce held against timed-preset expiration, an after-send
+command budget restored by a user gesture or by a configured period without any induced command,
+and never a rearm on its own demands. It never writes a core cache and never recalculates the
+effective state.
 
 **New dashboard contributions.** A configuration card in `vtherm_dashboard` (three settings per
 row, save and discard actions aligned to the right) and, at the bottom of that card, one
@@ -100,7 +117,8 @@ contributions; changing any `vtherm_api` contract.
   enablement gate over the configuration.
 - `follow-policy`: the decision rules applied to observed underlying changes — echo and
   ambiguity filtering, mode and setpoint admission, the debounce, the post-OFF window, the
-  induced-command budget, intention rearming and timed-preset coordination.
+  induced-command budget and its inactivity reset, intention rearming and timed-preset
+  coordination.
 - `follow-observability`: the bounded decision trace, its publication as a thermostat
   attribute, and the widget that shows real verdicts in the dashboard.
 - `follow-config-card`: the configuration card contributed to the dashboard — to a thermostat's

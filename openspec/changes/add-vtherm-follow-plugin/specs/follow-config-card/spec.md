@@ -307,7 +307,9 @@ SHALL be written in the active language of the dashboard rather than hard-coded.
 ### Requirement: Drawing reacts to every configuration field
 
 The drawing SHALL change visibly when a field changes in a way that changes the outcome, so
-that the card teaches the effect of each field.
+that the card teaches the effect of each field. The inactivity period after which the budget is
+restored SHALL be the one declared exception: the scenario spans far less than its default, so
+the drawing SHALL NOT attempt to model it.
 
 #### Scenario: Debounce changes the delay
 
@@ -341,6 +343,13 @@ that the card teaches the effect of each field.
 - **GIVEN** a debounce delay beyond the hold limit of the thermostat
 - **WHEN** the drawing is rendered
 - **THEN** the corresponding interval is flagged as exceeding that limit
+
+#### Scenario: The inactivity period leaves the drawing unchanged
+
+- **GIVEN** two renderings differing only by the inactivity period
+- **WHEN** both drawings are rendered
+- **THEN** they are identical
+- **AND** the scenario is not annotated with a budget restoration it cannot show
 
 ### Requirement: Inactive cases stay drawn and are annotated
 

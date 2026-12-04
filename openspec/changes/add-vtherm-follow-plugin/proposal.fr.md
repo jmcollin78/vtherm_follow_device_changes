@@ -7,9 +7,10 @@
 
 Versatile Thermostat détient aujourd'hui la politique « suivre le changement de température de
 l'équipement » à l'intérieur de son core : le debounce de 5 s, la fenêtre de 15 s après un
-arrêt, le budget partagé de 3 commandes induites, la détection d'écho et l'adoption du mode
-HVAC sont codés en dur dans `thermostat_climate.py`, `underlyings.py` et `switch.py`. L'étude
-du core (`follow-underlying-extraction-study.md`) a conclu que cette politique doit quitter le
+arrêt, le budget partagé de 3 commandes induites — jamais restauré autrement que par un geste
+utilisateur —, la détection d'écho et l'adoption du mode HVAC sont codés en dur dans
+`thermostat_climate.py`, `underlyings.py` et `switch.py`. L'étude du core
+(`follow-underlying-extraction-study.md`) a conclu que cette politique doit quitter le
 core, et que le core ne doit conserver que le calcul de l'état effectif, les protections et la
 commande vers l'équipement.
 
@@ -51,16 +52,34 @@ La résolution est `dédiée` → `globale` → valeurs par défaut internes, de
 effective existe toujours.
 
 **Nouveaux réglages.** Chaque constante codée en dur dans le core devient un champ de
-configuration déclaré, validé par une table de champs unique consommée par le config flow, le
-flux d'options et le chemin d'écriture WebSocket :
+configuration déclaré, plus une période que le core n'a jamais eue, le tout validé par une
+table de champs unique consommée par le config flow, le flux d'options et le chemin d'écriture
+WebSocket :
 
-| Réglage                          | Remplace                       | Défaut | Bornes                                 |
-| -------------------------------- | ------------------------------ | ------ | -------------------------------------- |
-| `candidate_delay_sec`            | debounce de 5 s                | 5      | 1 – 30 (30 s = limite du hold du core) |
-| `off_settle_delay_sec`           | fenêtre de 15 s après arrêt    | 15     | 0 – 120                                |
-| `max_induced_commands`           | budget partagé de 3            | 3      | 0 – 20                                 |
-| `ambiguity_step_ratio`           | tolérance d'ambiguïté d'un pas | 1      | 0 – 5                                  |
-| `restart_candidate_on_duplicate` | doublon ignoré silencieusement | false  | —                                      |
+| Réglage                          | Remplace                       | Défaut | Bornes                                  |
+| -------------------------------- | ------------------------------ | ------ | --------------------------------------- |
+| `candidate_delay_sec`            | debounce de 5 s                | 5      | 1 – 30 (30 s = limite du hold du core)  |
+| `off_settle_delay_sec`           | fenêtre de 15 s après arrêt    | 15     | 0 – 120                                 |
+| `max_induced_commands`           | budget partagé de 3            | 10     | 0 – 20                                  |
+| `budget_reset_delay_sec`         | budget restauré par geste seul | 300    | 0 – 3600 (0 désactive la remise à zéro) |
+| `ambiguity_step_ratio`           | tolérance d'ambiguïté d'un pas | 1      | 0 – 5                                   |
+| `restart_candidate_on_duplicate` | doublon ignoré silencieusement | false  | —                                       |
+
+Deux valeurs par défaut s'écartent volontairement de celles codées en dur par le core, parce
+que le budget de 3 commandes induites s'est révélé trop restrictif en pratique :
+
+- le budget par défaut est **10** au lieu de 3, afin qu'une session de suivi ordinaire — quelques
+  corrections successives de consigne sur un équipement qui réagit avec retard — ne soit pas
+  interrompue ;
+- le budget est **restauré de lui-même** après une période configurable sans aucune commande
+  induite (`budget_reset_delay_sec`, 300 s par défaut), au lieu de n'être restaurable que par un
+  nouveau geste utilisateur. Un thermostat que l'utilisateur n'a pas touché depuis cinq minutes
+  n'est pas dans une boucle : garder le budget consommé ne protège de rien et désactive
+  silencieusement la fonction pour le reste de la journée.
+
+La remise à zéro ne restaure que le budget : elle ne jette aucune décision en attente, elle n'est
+pas déclenchée par les commandes de l'utilisateur, et un délai de 0 rétablit le comportement du
+core — le budget n'est alors restauré que par un geste utilisateur.
 
 **Nouveau switch par thermostat**, créé pour chaque `thermostat_over_climate` dès que
 l'intégration est installée, rattaché à l'appareil du VTherm, à l'arrêt par défaut, et
@@ -71,8 +90,9 @@ entités plutôt que de le recalculer, ce qui préserve un renommage effectué d
 contrats publiés : filtrage d'écho et d'ambiguïté sur `last_sent_temperature`, transitions
 réellement compilées pour les modes HVAC, alignement entre équipements, fenêtre post-arrêt
 calculée depuis `last_off_sent_at`, debounce borné et protégé contre l'expiration de preset, et
-budget de commandes compté après envoi. Il n'écrit jamais dans un cache du core et ne recalcule
-jamais l'état effectif.
+budget de commandes compté après envoi, restauré par un geste utilisateur ou par une période
+configurable sans aucune commande induite. Il n'écrit jamais dans un cache du core et ne
+recalcule jamais l'état effectif.
 
 **Nouvelles contributions au dashboard.** Une carte de configuration dans `vtherm_dashboard`
 (trois réglages par ligne, actions d'enregistrement et d'annulation alignées à droite) et, en
@@ -106,8 +126,8 @@ plugin ; changer un contrat `vtherm_api`.
   et sa fonction de portillon d'activation par thermostat au-dessus de la configuration.
 - `follow-policy` : les règles de décision appliquées aux changements observés sur les
   équipements — filtrage d'écho et d'ambiguïté, admission des modes et des consignes, le
-  debounce, la fenêtre post-arrêt, le budget de commandes induites, le réarmement de l'intention
-  et la coordination avec le preset temporisé.
+  debounce, la fenêtre post-arrêt, le budget de commandes induites et sa remise à zéro par
+  inactivité, le réarmement de l'intention et la coordination avec le preset temporisé.
 - `follow-observability` : la trace de décision bornée, sa publication comme attribut du
   thermostat, et le widget qui montre les verdicts réels dans le dashboard.
 - `follow-config-card` : la carte de configuration contribuée au dashboard — à la configuration

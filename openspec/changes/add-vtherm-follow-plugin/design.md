@@ -32,6 +32,10 @@ their evidence:
 | ambiguity tolerance       | 1 step              | `thermostat_climate.py:1015-1035`    |
 | duplicate report handling | delay not restarted | `thermostat_climate.py:1139`         |
 
+The plugin turns them into six settings: the budget keeps its meaning but defaults to 10, and a
+sixth setting — absent from the core, which only ever restores the budget on a user gesture —
+declares the inactivity period after which the budget is restored.
+
 **What the core will remove**: the whole Follow feature, its switch, and the dashboard
 `underlying_temperature_tracking` block read by `core_sync_temp.ts:337-385`. The plugin is
 designed against that state. It never reads `follow_underlying_temp_change`, never emulates
@@ -51,6 +55,8 @@ adopt it from the registry.
 **Goals:**
 
 - Reproduce the nine Follow rules of the study table exactly, with every constant configurable.
+- Relax the one rule the core's fixed budget makes unusable in practice: a larger default budget
+  and a restoration path that does not wait for a user gesture.
 - Ship even while the core still contains the feature: nothing the plugin does requires the
   core Follow code to be absent, and nothing it does collides with it once installed correctly.
 - Preserve the historical switch identity so no user automation breaks.
@@ -83,10 +89,10 @@ synchronous decision is taken immediately, the only latency is the debounce time
 ### 2. All state in the thermostat, none in the plugin cache
 
 The plugin keeps only three pieces of per-thermostat state: the pending candidate (value,
-deadline, source equipment), the consumed budget, and the trace. Everything else is read from
-the thermostat on demand: the effective mode, the requested mode, the state revision, the list
-and alignment of the equipment, `last_sent_temperature`, `last_off_sent_at`,
-`accepts_external_demands`.
+deadline, source equipment), the consumed budget with its inactivity timer token, and the trace.
+Everything else is read from the thermostat on demand: the effective mode, the requested mode,
+the state revision, the list and alignment of the equipment, `last_sent_temperature`,
+`last_off_sent_at`, `accepts_external_demands`.
 
 Alternative rejected: caching the thermostat state in the plugin. It would go stale during
 valve recalibration and protections, and would have to replicate the effective-state
@@ -125,7 +131,48 @@ single-command demands in multi-equipment setups, where one demand is legitimate
 
 Rearm point: `InterfaceExternalCommandHook` with `source == user` resets the consumed budget and
 drops the pending candidate. Internal operations are ignored — a valve recalibration must not
-grant a fresh budget.
+grant a fresh budget. That gesture is not the only restoration path: §4a adds a second one,
+silent and timed.
+
+### 4a. Inactivity reset of the budget
+
+The budget of the core is restorable only by a user gesture, which makes an exhausted budget a
+permanent shutdown of the feature until the user touches the thermostat again. The plugin adds a
+second restoration path: a timer armed after every counted send and firing after
+`budget_reset_delay_sec` (default 300 s, `0` disabling it, which restores exactly the core's
+behaviour).
+
+The timer is an `async_call_later` token held by the manager, in the same shape as the debounce
+token: armed from `_consume_budget` right after a unit is consumed, cancelled and re-armed on
+every further counted send, so the window always measures the time since the last command the
+policy actually induced. An unsent or refused command consumes nothing and therefore does not
+arm it either.
+
+When it fires, the callback resets `BudgetState` in place (consumed back to zero, reason back to
+available) and does nothing else: it consumes no pending candidate, sends no command, publishes
+no trace entry, and is not a rearm — dropping a pending decision is the gesture path's job alone.
+The reset must never resurrect a candidate that a rearm has already discarded, which is why the
+timer only ever touches the budget counters. The token is dropped when it fires and cancelled by
+the gesture path, which already restores the budget by itself: a stale timer left armed across a
+rearm would fire in the middle of the next period and cut it short, making "the same period
+again" false.
+
+Cancellation points: the user-gesture path (`_rearm_on_command`, which restores the budget itself),
+`stop_listening` — the removal path the core drives, where a surviving token would call into a
+manager that no longer exists — and `async_on_configuration_changed`, but only when the effective
+period itself changed: the timer is then re-armed with the new delay from the current consumed
+state. Re-arming on every configuration change would be a defect hidden behind a correct-looking
+rule, because `async_on_enabled_changed(True)` delegates to it: turning the switch on would restart
+the window, and re-enabling the policy repeatedly would postpone the restoration indefinitely. For
+the same reason the timer is **not** cancelled when the switch is turned off: the period measures
+the absence of induced commands, and a suspended policy induces none, so time keeps running. A
+switch turned off and on again within the period therefore leaves the budget consumed, which is
+exactly what the switch-off scenario states — the switch itself restores nothing.
+
+Rejected alternative: resetting the budget on a rolling wall-clock window (`now - last_command >
+delay` evaluated lazily at admission). It would make the reset observable only when a change
+happens to arrive, would leave an exhausted budget spent throughout an idle night, and would not
+be testable on the fake clock the other rules use.
 
 ### 5. Debounce as an `asyncio` timer plus a preset-expiration hold
 
@@ -260,6 +307,10 @@ policy uses: `candidate_delay_sec`, `off_settle_delay_sec`, `max_induced_command
 off → blocked; two reports in a row → first delayed then applied; further reports → budget
 ceiling), and the drawing places each verdict according to the values.
 
+`budget_reset_delay_sec` is deliberately absent from that list: the frozen scenario spans 105 s
+against a 300 s default, so a restoration could never be drawn, and the card does not pretend to
+model it. Reacting to it would mean inventing an event the real policy does not produce.
+
 Alternatives rejected:
 
 - *Replaying Home Assistant history*: it would show what happened, not what will happen, and it
@@ -367,8 +418,13 @@ ui/                    TypeScript sources, vite config, vitest suites
   the historical unique-id suffix in `deleted_entities`, and by the adoption flag stored on the
   entry so the path runs once.
 - **The drawing could drift from the policy** → the scenario is arithmetic on the same five
-  values, with no policy code shared by copy; the tests assert the drawing reacts per field, and
-  the verdict vocabulary is defined once in `const.py` and once in the UI catalogue.
+  values it draws, with no policy code shared by copy; the tests assert the drawing reacts per
+  field, and the verdict vocabulary is defined once in `const.py` and once in the UI catalogue.
+- **The inactivity reset could hide a real loop** → it restores the budget without any user
+  gesture, so a genuinely oscillating equipment can now spend 10 commands every 5 minutes
+  instead of stopping for the day. Accepted: the restored budget still requires a fresh
+  observation per command, the overshoot bound of §4 is unchanged, and a delay of `0` gives the
+  core's behaviour back to anyone who prefers it.
 - **A `True`/`0` falsiness bug on temperatures** → every numeric comparison is written
   explicitly (`is not None`, `== 0`), never `if value:`, because a setpoint of `0` and an empty
   batch are both legitimate.

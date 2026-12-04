@@ -31,7 +31,8 @@ or losing the most recent ones.
 
 Every decision SHALL be reported with a verdict taken from one closed vocabulary, and a verdict
 SHALL mean the same thing in the trace, in the logs and in the diagram shown in the
-configuration card.
+configuration card. The vocabulary SHALL NOT grow for a restoration of the budget: restoring it
+decides nothing about an observed change, so it produces no trace entry.
 
 #### Scenario: Applied verdict
 
@@ -43,6 +44,13 @@ configuration card.
 - **WHEN** a change is not followed
 - **THEN** the verdict distinguishes an echo, an ambiguous value, a value inside the post-off
   window, a value out of bounds, a value beyond the budget, and an alignment refusal
+
+#### Scenario: Restoring the budget records no decision
+
+- **GIVEN** a consumed budget and no observed change
+- **WHEN** the configured inactivity period elapses and the budget is restored
+- **THEN** the trace receives no entry
+- **AND** no verdict is reported for the restoration
 
 ### Requirement: Trace published as an attribute of the thermostat
 

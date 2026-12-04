@@ -4,7 +4,9 @@
 
 Decides, for every change an equipment reports, whether it becomes an intention of the
 thermostat, and sends the resulting command through the normal thermostat path when it does,
-with a bounded debounce, an echo filter, a post-off window and a budget against command loops.
+with a bounded debounce, an echo filter, a post-off window and a budget against command loops —
+a budget of ten by default, restored on a user gesture and after a configured period without any
+induced command.
 
 ## ADDED Requirements
 
@@ -247,9 +249,10 @@ evaluated.
 ### Requirement: Induced commands are bounded by a per-thermostat budget
 
 The number of commands the policy induces on one thermostat SHALL be bounded by the configured
-budget, counted per thermostat and shared between adopted changes and induced sends. Once the
-budget is exhausted, no further command SHALL be induced and the policy SHALL report the
-reason. Ordinary commands of the thermostat SHALL NOT be counted.
+budget, counted per thermostat and shared between adopted changes and induced sends. The budget
+SHALL default to ten induced commands when no value is configured. Once the budget is exhausted,
+no further command SHALL be induced and the policy SHALL report the reason. Ordinary commands of
+the thermostat SHALL NOT be counted.
 
 #### Scenario: Budget bounds the induced commands
 
@@ -264,6 +267,13 @@ reason. Ordinary commands of the thermostat SHALL NOT be counted.
 - **WHEN** an admissible change arrives
 - **THEN** no command is induced
 
+#### Scenario: An unconfigured budget allows ten commands
+
+- **GIVEN** a thermostat whose budget was never configured, so the built-in default applies
+- **WHEN** admissible changes arrive in a row
+- **THEN** ten commands are induced
+- **AND** the eleventh is reported as beyond the budget
+
 #### Scenario: Ordinary commands are not counted
 
 - **GIVEN** an exhausted budget
@@ -276,6 +286,56 @@ reason. Ordinary commands of the thermostat SHALL NOT be counted.
 - **WHEN** the thermostat reports that the command was sent
 - **THEN** one unit of the budget is consumed for that report
 - **AND** a command that was not sent does not consume a unit
+
+### Requirement: The budget is restored after a period without induced command
+
+The policy SHALL restore the budget once a configured period has elapsed without any command
+induced by the policy on that thermostat. The period SHALL default to five minutes, and a period
+of zero SHALL disable the automatic reset. Only an induced command SHALL restart the elapsed
+period; the reset SHALL discard no pending decision and SHALL send no command.
+
+#### Scenario: The budget is restored once the period elapses
+
+- **GIVEN** a partly or fully consumed budget
+- **WHEN** the configured period elapses without any command induced by the policy
+- **THEN** the budget is restored
+- **AND** the next admissible change is no longer bounded by the budget spent before
+
+#### Scenario: Induced commands postpone the reset
+
+- **GIVEN** a partly consumed budget
+- **WHEN** the policy induces another command before the period elapses
+- **THEN** the period restarts from that command
+- **AND** the budget is not restored while induced commands keep arriving
+
+#### Scenario: A pending decision survives the reset
+
+- **GIVEN** a pending decision and a partly consumed budget
+- **WHEN** the configured period elapses
+- **THEN** the pending decision is kept as it was
+- **AND** no command is sent by the reset itself
+
+#### Scenario: The user's own commands do not trigger the reset
+
+- **GIVEN** a consumed budget and less than the configured period since the last induced command
+- **WHEN** the user changes the setpoint or the mode of the thermostat
+- **THEN** the budget is restored by the accepting gesture, not by the period
+- **AND** a stale reset left armed by the previous period does not fire inside the next one
+- **AND** the next consumed budget is then restored by a full period again
+
+#### Scenario: A zero period disables the reset
+
+- **GIVEN** a configured period of zero and a consumed budget
+- **WHEN** no further command is induced and time passes
+- **THEN** the budget stays consumed
+- **AND** only a user gesture restores it
+
+#### Scenario: Re-enabling the policy does not restart the period
+
+- **GIVEN** a consumed budget and the switch turned off before the period elapsed
+- **WHEN** the switch is turned on again and the period then elapses
+- **THEN** the budget is restored at that point
+- **AND** turning the switch on has not postponed the restoration
 
 ### Requirement: A new intention rearms the policy
 
@@ -301,7 +361,7 @@ as a user intention.
 - **GIVEN** a partly consumed budget
 - **WHEN** the switch is turned off and on again
 - **THEN** the stored configuration is unchanged
-- **AND** the budget is restored only by a new accepted command
+- **AND** the budget is not restored by the switch itself
 
 ### Requirement: Timed-preset expiration cannot win against the debounce
 
