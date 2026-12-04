@@ -185,8 +185,6 @@ class FollowManager:
         #: what it decided; ``None`` only detaches a caller that explicitly asks.
         self._trace = DecisionTrace(clock=self._close_trace_time)
         self._decision_sink: Callable[..., None] | None = self._trace.append
-        #: Gate value remembered when the switch entity cannot be read.
-        self._gate_fallback = False
         #: Whether a state refresh is already scheduled. A burst of verdicts must
         #: not schedule one refresh each: the core's refresh is idempotent, but
         #: asking once per boolean field of a report would still be wasteful.
@@ -283,15 +281,11 @@ class FollowManager:
         """Return whether the switch of this thermostat allows the policy to act.
 
         The switch is read live rather than cached: it restores its own state
-        after the manager may already exist, so a cached copy would be wrong
-        until the first user transition. The fallback covers a thermostat whose
-        switch could not be created yet — the policy then stays inactive, which
-        is the safe default.
+        after the manager may already exist. With no switch, the policy stays
+        inactive, including after the last applicable configuration is removed.
         """
         entity = self._gate_entity()
-        if entity is not None:
-            return bool(getattr(entity, "is_on", False))
-        return self._gate_fallback
+        return entity is not None and entity.is_on
 
     async def async_on_enabled_changed(self, enabled: bool) -> None:
         """Apply a switch transition.
@@ -302,7 +296,6 @@ class FollowManager:
         deliberately not restored either — only a new accepted command rearms
         the policy.
         """
-        self._gate_fallback = bool(enabled)
         if not enabled:
             self._take_pending(VERDICT_DROPPED, REASON_POLICY_DISABLED)
             _LOGGER.debug("%s - follow device changes suspended", self._thermostat)

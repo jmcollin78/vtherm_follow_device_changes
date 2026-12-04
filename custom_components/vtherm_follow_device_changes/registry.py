@@ -14,9 +14,9 @@ Two responsibilities, both about *identity* and neither about the policy:
 
 Three outcomes of the adoption, and each is deliberate:
 
-* **adopt** — the historical identifier is free, or already ours. The registry
-  entry is renamed to it and an adoption flag is stored, so later runs skip the
-  whole path.
+* **adopt** — the historical identifier is free, already ours, or held by an
+  unloaded legacy entry. An adoption flag makes later runs preserve the chosen
+  identifier.
 * **defer** — the historical identifier is still held by the previous
   implementation. No entity is created: creating one under a suffixed identifier
   would be a silent duplicate that no automation references.
@@ -27,15 +27,15 @@ Three outcomes of the adoption, and each is deliberate:
 
 from __future__ import annotations
 
-from itertools import chain
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.climate.const import DOMAIN as CLIMATE_DOMAIN
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity import entity_sources
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import slugify as _slugify
 from vtherm_api.log_collector import get_vtherm_logger
@@ -110,9 +110,7 @@ def register_callback(
 ) -> None:
     """Remember the platform callback of one loaded entry.
 
-    The switch is created at install time and is hosted by the global entry, but
-    the *set of thermostats* changes while the integration runs. The platform
-    callback is therefore kept so that a switch created later can still be added.
+    The set of configured thermostats can change while the integration runs.
     """
     domain_data(hass).setdefault(DATA_ADD_ENTITIES, {}).setdefault(entry_id, {})[
         platform
@@ -199,7 +197,8 @@ def eligible_thermostats(hass: HomeAssistant) -> list[str]:
     for entry in hass.config_entries.async_entries(VT_DOMAIN):
         if thermostat_type(entry) != THERMOSTAT_TYPE_CLIMATE:
             continue
-        unique_id = entry.unique_id or entry.entry_id
+        # The core uses the config entry ID as the climate entity's unique ID.
+        unique_id = entry.entry_id
         if unique_id in ineligible(hass):
             continue
         result.append(unique_id)
@@ -221,11 +220,33 @@ def switch_unique_id(vtherm_uid: str) -> str:
     return f"{vtherm_uid}_{ENTITY_SWITCH_SUFFIX}"
 
 
+def _thermostat_entity(hass: HomeAssistant, vtherm_uid: str) -> er.RegistryEntry | None:
+    """Return the climate entity of a thermostat, or ``None`` when it has none.
+
+    Both spellings of a thermostat identity are tried, in the order the rest of
+    the module promises: the value the caller holds, then the two identifiers of
+    the matching config entry. The core uses the config entry id as the climate
+    entity's unique id, while the plugin is also handed the entry's own unique id,
+    so accepting a single spelling would make half of the call sites miss.
+    """
+    registry = er.async_get(hass)
+    entry = thermostat_entry(hass, vtherm_uid)
+    spellings = [vtherm_uid]
+    if entry is not None:
+        spellings.extend((entry.unique_id, entry.entry_id))
+    for spelling in spellings:
+        if spelling is None:
+            continue
+        entity_id = registry.async_get_entity_id(CLIMATE_DOMAIN, VT_DOMAIN, spelling)
+        entity = registry.async_get(entity_id) if entity_id else None
+        if entity is not None:
+            return entity
+    return None
+
+
 def thermostat_device_id(hass: HomeAssistant, vtherm_uid: str) -> str | None:
     """Return the device id of a thermostat, or ``None`` when it has none."""
-    registry = er.async_get(hass)
-    entity_id = registry.async_get_entity_id(CLIMATE_DOMAIN, VT_DOMAIN, vtherm_uid)
-    entity = registry.async_get(entity_id) if entity_id else None
+    entity = _thermostat_entity(hass, vtherm_uid)
     if entity is None or not entity.device_id:
         return None
     return entity.device_id
@@ -250,8 +271,8 @@ def thermostat_name(hass: HomeAssistant, vtherm_uid: str) -> str:
         return str(device.name_by_user)
     if device is not None and getattr(device, "name", None):
         return str(device.name)
-    registry = er.async_get(hass)
-    entity_id = registry.async_get_entity_id(CLIMATE_DOMAIN, VT_DOMAIN, vtherm_uid)
+    entity = _thermostat_entity(hass, vtherm_uid)
+    entity_id = entity.entity_id if entity is not None else None
     state = hass.states.get(entity_id) if entity_id else None
     name = getattr(state, "name", None) if state is not None else None
     return name or vtherm_uid
@@ -273,45 +294,36 @@ def slugify(value: str) -> str:
     return result or DOMAIN
 
 
-def historical_entity_id(hass: HomeAssistant, device_id: str | None) -> str | None:
+def historical_entity_id(hass: HomeAssistant, vtherm_uid: str) -> str | None:
     """Return the identifier the previous implementation published, if known.
 
-    Every registry entry of the thermostat device is inspected — live **and**
-    deleted — and the one whose unique id ends with the historical suffix is the
-    switch to adopt. Only the suffix is matched: the prefix is a device name the
-    user may have renamed, so it is not a discriminator.
+    Match live entries by device. A deleted entry no longer carries a device
+    ID, so match those by the thermostat config entry instead.
     """
-    if device_id is None:
-        return None
     registry = er.async_get(hass)
-    for entity in chain(registry.entities.values(), registry.deleted_entities.values()):
-        if getattr(entity, "device_id", None) != device_id:
-            continue
-        if getattr(entity, "domain", None) != PLATFORM_SWITCH:
-            continue
-        if not str(getattr(entity, "unique_id", "")).endswith(
-            HISTORICAL_SWITCH_UNIQUE_ID_SUFFIX
+    device_id = thermostat_device_id(hass, vtherm_uid)
+    if device_id is not None:
+        for entity in er.async_entries_for_device(
+            registry, device_id, include_disabled_entities=True
         ):
-            continue
-        return str(entity.entity_id)
+            if _is_historical_switch(entity):
+                return entity.entity_id
+    thermostat = thermostat_entry(hass, vtherm_uid)
+    if thermostat is not None:
+        for deleted in registry.deleted_entities.values():
+            if deleted.config_entry_id == thermostat.entry_id and _is_historical_switch(
+                deleted
+            ):
+                return deleted.entity_id
     return None
 
 
-def _is_historical_owner(entity: Any, device_id: str | None) -> bool:
-    """Return whether an entity is the previous implementation's own switch.
-
-    Three facts together: it is a switch of the thermostat integration, its unique
-    id carries the historical suffix, and it belongs to this thermostat's device.
-    A thermostat integration switch of *another* device is not ours to wait for.
-    """
-    if device_id is not None and getattr(entity, "device_id", None) != device_id:
-        return False
+def _is_historical_switch(entity: er.RegistryEntry | er.DeletedRegistryEntry) -> bool:
+    """Return whether a registry entry represents a legacy core switch."""
     return (
-        getattr(entity, "domain", None) == PLATFORM_SWITCH
-        and getattr(entity, "platform", None) == VT_DOMAIN
-        and str(getattr(entity, "unique_id", "")).endswith(
-            HISTORICAL_SWITCH_UNIQUE_ID_SUFFIX
-        )
+        entity.domain == PLATFORM_SWITCH
+        and entity.platform == VT_DOMAIN
+        and entity.unique_id.endswith(HISTORICAL_SWITCH_UNIQUE_ID_SUFFIX)
     )
 
 
@@ -334,7 +346,7 @@ def prepare_entity_ids(
 
     Args:
         hass: The Home Assistant instance holding the registries.
-        entry: The entry hosting the switch — the global one.
+        entry: The applicable plugin configuration hosting the switch.
         vtherm_uid: The unique id of the thermostat.
 
     Returns:
@@ -356,26 +368,33 @@ def prepare_entity_ids(
     ):
         # The path already ran: the identifier is final. Renaming is the user's
         # business from now on, and re-running must not undo it.
+        if own.config_entry_id != entry.entry_id:
+            registry.async_update_entity(own.entity_id, config_entry_id=entry.entry_id)
         return True
 
     device_id = thermostat_device_id(hass, vtherm_uid)
-    historical = historical_entity_id(hass, device_id)
+    historical = historical_entity_id(hass, vtherm_uid) if own is None else None
     target = own.entity_id if own is not None else historical
     if target is None:
         target = fresh_entity_id(hass, vtherm_uid)
 
     occupied = registry.async_get(target)
     if occupied is not None and (own is None or occupied.entity_id != own.entity_id):
-        if _is_historical_owner(occupied, device_id):
-            # Still owned by the previous implementation: wait, never suffix.
+        if occupied.device_id != device_id or not _is_historical_switch(occupied):
+            raise _conflict(target)
+        legacy_entry = thermostat_entry(hass, vtherm_uid)
+        if target in entity_sources(hass) or (
+            legacy_entry is not None
+            and legacy_entry.state is ConfigEntryState.SETUP_IN_PROGRESS
+        ):
             return False
-        raise _conflict(target)
-    if (
-        occupied is None
-        and own is not None
-        and own.entity_id != target
-        and hass.states.get(target) is not None
-    ):
+        own = registry.async_update_entity_platform(
+            target,
+            DOMAIN,
+            new_unique_id=unique_id,
+            new_config_entry_id=entry.entry_id,
+        )
+    if occupied is None and hass.states.get(target) is not None:
         raise _conflict(target)
 
     if own is None:
@@ -384,6 +403,7 @@ def prepare_entity_ids(
             DOMAIN,
             unique_id,
             config_entry=entry,
+            device_id=device_id,
             suggested_object_id=target.split(".", 1)[1],
         )
 
@@ -410,18 +430,20 @@ def prepare_entity_ids(
 # ---------------------------------------------------------------------------
 
 
-def _hosting_entry(hass: HomeAssistant, vtherm_uid: str) -> ConfigEntry | None:
-    """Return the entry hosting the switch of a thermostat.
+def hosting_entry(hass: HomeAssistant, vtherm_uid: str) -> ConfigEntry | None:
+    """Return the ready dedicated platform, or the global platform as fallback."""
+    from .config_store import find_entries
 
-    The switch is created at install time, before any dedicated entry exists, so
-    it is hosted by the **global** entry. A thermostat whose dedicated entry is
-    added later keeps its switch on the global entry: a dedicated entry carries
-    values only, and deleting it must not delete a switch.
-    """
-    from .config_store import get_global_entry
-
-    del vtherm_uid
-    return get_global_entry(hass)
+    global_entry, dedicated_entry = find_entries(hass, vtherm_uid)
+    unloading = domain_data(hass).get(DATA_UNLOADING, set())
+    for entry in (dedicated_entry, global_entry):
+        if (
+            entry is not None
+            and entry.entry_id not in unloading
+            and PLATFORM_SWITCH in _callbacks_for(hass, entry.entry_id)
+        ):
+            return entry
+    return None
 
 
 def _callbacks_for(hass: HomeAssistant, entry_id: str) -> dict[str, Any]:
@@ -461,13 +483,13 @@ def _create_entity(hass: HomeAssistant, vtherm_uid: str) -> str:
         ConfigEntryError: ``entity_id_conflict`` when the target identifier is
             owned by an unrelated entity.
     """
-    if vtherm_uid in ineligible(hass):
+    if not is_eligible(hass, vtherm_uid) or thermostat_device_id(hass, vtherm_uid) is None:
         return _SKIPPED
-    entry = _hosting_entry(hass, vtherm_uid)
+    entry = hosting_entry(hass, vtherm_uid)
     if entry is None:
         return _SKIPPED
     created = domain_data(hass).setdefault(DATA_CREATED, {})
-    if created.get(vtherm_uid):
+    if vtherm_uid in created:
         return _CREATED
     callback = _callbacks_for(hass, entry.entry_id).get(PLATFORM_SWITCH)
     if callback is None:
@@ -613,21 +635,6 @@ def cancel_all_adoption_retries(hass: HomeAssistant) -> None:
         if callable(cancel):
             cancel()
     retries.clear()
-
-
-def ensure_all_entities(hass: HomeAssistant) -> None:
-    """Create every missing switch.
-
-    One thermostat's failure never stops the others: a conflict is reported and
-    the pass continues, because the remaining thermostats are independent.
-    """
-    for vtherm_uid in eligible_thermostats(hass):
-        try:
-            ensure_entities(hass, vtherm_uid)
-        except ConfigEntryError:
-            # Reported by the caller that owns the user-facing message; a single
-            # conflicting thermostat must not abort the whole pass.
-            continue
 
 
 async def async_remove_controls(

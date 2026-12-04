@@ -107,16 +107,20 @@ requiring any configuration:
 - If the identifier is still held by the core when the plugin is set up, the
   plugin **waits and retries** instead of creating a suffixed duplicate. A
   suffixed duplicate would be a second entity reacting to the same device, which
-  is precisely what causes command loops.
+  is precisely what causes command loops. The retries are bounded, so an
+  identifier held by somebody else is not chased forever; the next registry
+  change still tries again.
 - If the identifier belongs to an **unrelated** entity, setup fails for that
   thermostat with a message naming the conflicting entity, and the other
   thermostats are unaffected.
 
-Only thermostats **over a climate** are eligible: a thermostat over a switch or a
-valve has no device setpoint to follow. A thermostat created after installation
-gets its switch on the next registry change, without reinstalling anything; a
-thermostat deleted or reconfigured to an incompatible type loses its switch while
-the others keep theirs.
+Only thermostats declaring `thermostat_over_climate` are eligible: a thermostat
+over a switch or over a valve drives no underlying climate entity, so it has no
+device setpoint to follow. Valve *regulation* is a mode of an `over_climate`
+thermostat, not another type, so those thermostats are eligible. A thermostat
+created after installation gets its switch on the next registry change, without
+reinstalling anything; a thermostat deleted or reconfigured to an incompatible
+type loses its switch while the others keep theirs.
 
 Turning the switch **off** stops the policy and discards whatever it was about to
 decide. It never touches the stored configuration: turning it back on resumes with
@@ -129,13 +133,15 @@ Five settings, per thermostat (a *dedicated* entry) or installation-wide (the
 than overriding individual keys, so a configured thermostat is never a silent mix
 of two scopes.
 
-The global entry is created by setup itself, so it already exists by the time you
-look for it. **Add integration** therefore routes to what can actually be added:
-while the global entry is missing the flow shows a menu offering both the default
-settings and a configuration for one thermostat; once the global entry exists the
-choice is gone and the thermostat form opens directly, because there is nothing
-left to install for the installation as a whole. A dedicated entry is added
-through that form, as many times as there are thermostats to configure.
+The global entry holds installation-wide defaults and is created **only when the
+user asks for it**, never by setup: a dedicated entry can host a switch on its
+own, so creating a global entry would install settings nobody asked for. **Add
+integration** therefore routes to what can actually be added: while the global
+entry is missing the flow shows a menu offering both the default settings and a
+configuration for one thermostat; once the global entry exists the choice is gone
+and the thermostat form opens directly, because there is nothing left to install
+for the installation as a whole. A dedicated entry is added through that form, as
+many times as there are thermostats to configure.
 
 | Setting                                   | Key                              | Default | Bounds  | Unit     | What it does                                                                                                                                                             |
 | ----------------------------------------- | -------------------------------- | ------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

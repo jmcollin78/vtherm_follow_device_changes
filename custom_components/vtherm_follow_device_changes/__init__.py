@@ -6,10 +6,9 @@ The integration publishes one follow switch per eligible thermostat and register
 a feature-manager factory through ``vtherm_api``; the core then instantiates one
 manager per thermostat and resolves it as the follow-policy decision owner.
 
-The switch is the part of this module that runs first: it is created at install
-time, before any dedicated entry exists, and it is hosted by the global entry.
-Everything that creates, reconciles or removes a switch is therefore driven from
-here, and the platform itself only publishes its add-callback.
+The switch belongs to a thermostat device, never to the global settings as an
+activation control. The dedicated entry hosts it when loaded; otherwise the
+global entry can supply the platform for thermostats using its defaults.
 
 ``vtherm_dashboard`` is an ``after_dependencies`` entry, never a required
 dependency: the switch and the policy work without it, and its absence is not an
@@ -18,6 +17,7 @@ error. Every dashboard touch point is conditional on :func:`dashboard_available`
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -37,12 +37,14 @@ from .const import (
     DASHBOARD_DOMAIN,
     DASHBOARD_VERSION,
     DATA_CONFIG_SUBSCRIBED,
+    DATA_RECONCILE_LOCK,
     DATA_STATIC_PATH_REGISTERED,
     DATA_UI_PLUGIN_REGISTERED,
     DOMAIN,
     PLATFORM_SWITCH,
     STATIC_URL,
     UI_BUNDLE_NAME,
+    VT_DOMAIN,
     WWW_DIR,
 )
 from .websocket import async_register_commands
@@ -201,25 +203,8 @@ def _async_unregister_ui_plugin(hass: HomeAssistant) -> None:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up one entry and reconcile the set of switches it hosts.
-
-    The order matters, and it is the order the switch depends on: the global
-    entry is created first (the switch is hosted by it), then the platform is set
-    up (it publishes the add-entities callback the reconciliation uses), and only
-    then are the missing switches created. A thermostat whose historical
-    identifier is still held by the previous implementation is skipped without
-    error — its creation is deferred, never suffixed.
-    """
-    registry.domain_data(hass).setdefault(registry.DATA_ENTRIES, {})[
-        entry.entry_id
-    ] = entry
+    """Set up the platform before reconciling its per-thermostat switches."""
     _subscribe_config_changes(hass)
-
-    # The entry the user configured may be a dedicated one created before the
-    # global entry existed in a test, or an installation whose global entry was
-    # removed. Either way the switch needs a host, so the global entry is ensured
-    # before anything is forwarded.
-    await config_store.ensure_global_entry(hass)
 
     # The configuration API is served by this integration, not by an entry: the
     # commands must answer for a thermostat whose entry does not exist yet, which
@@ -233,18 +218,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     factory.register_factory(hass)
     await _async_register_ui_plugin(hass)
 
-    @callback
-    def _registry_changed(event: Event) -> None:
-        """React to a thermostat appearing, disappearing or changing type."""
-        del event
-        hass.async_create_task(_async_reconcile(hass))
-
-    entry.async_on_unload(
-        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _registry_changed)
-    )
-
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    await _async_reconcile(hass)
+    async with _reconcile_lock(hass):
+        registry.domain_data(hass).setdefault(registry.DATA_ENTRIES, {})[
+            entry.entry_id
+        ] = entry
+        await _async_reconcile(hass)
     return True
 
 
@@ -256,25 +235,45 @@ def _subscribe_config_changes(hass: HomeAssistant) -> None:
 
     @callback
     def changed(change: ConfigEntryChange, entry: ConfigEntry) -> None:
-        if entry.domain == DOMAIN and change in (
-            ConfigEntryChange.ADDED, ConfigEntryChange.UPDATED, ConfigEntryChange.REMOVED
-        ):
+        if entry.domain == DOMAIN:
             hass.async_create_task(config_store.async_refresh_managers(hass, entry))
+        if entry.domain == VT_DOMAIN or (
+            entry.domain == DOMAIN and change is not ConfigEntryChange.ADDED
+        ):
+            hass.async_create_task(_async_reconcile_changes(hass))
 
-    data[DATA_CONFIG_SUBSCRIBED] = async_dispatcher_connect(
-        hass, SIGNAL_CONFIG_ENTRY_CHANGED, changed
+    @callback
+    def registry_changed(event: Event) -> None:
+        entity_id = event.data["entity_id"]
+        if entity_id.startswith("climate."):
+            hass.async_create_task(_async_reconcile_changes(hass))
+
+    data[DATA_CONFIG_SUBSCRIBED] = (
+        async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, changed),
+        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, registry_changed),
     )
 
 
-async def _async_reconcile(hass: HomeAssistant) -> None:
-    """Create the missing switches and remove the obsolete ones.
+def _reconcile_lock(hass: HomeAssistant) -> asyncio.Lock:
+    return registry.domain_data(hass).setdefault(DATA_RECONCILE_LOCK, asyncio.Lock())
 
-    The eligible set is computed from the thermostat entries, so this pass is
-    idempotent: it creates what is missing, removes what is no longer eligible,
-    and leaves the rest alone. An adoption that must wait, or that conflicts, is
-    handled per thermostat: one thermostat's failure never stops the others.
-    """
+
+async def _async_reconcile_changes(hass: HomeAssistant) -> None:
+    async with _reconcile_lock(hass):
+        await _async_reconcile(hass)
+
+
+async def _async_reconcile(hass: HomeAssistant) -> None:
+    """Reconcile switches against the available platforms while holding the lock."""
     eligible = set(registry.eligible_thermostats(hass))
+    created = registry.domain_data(hass).get(registry.DATA_CREATED, {})
+    for vtherm_uid, entry_id in list(created.items()):
+        host = registry.hosting_entry(hass, vtherm_uid)
+        if vtherm_uid not in eligible or host is None or host.entry_id != entry_id:
+            await registry.async_remove_controls(
+                hass, vtherm_uid, remove_registry=vtherm_uid not in eligible
+            )
+
     for vtherm_uid in sorted(eligible):
         try:
             registry.ensure_entities(hass, vtherm_uid)
@@ -284,16 +283,6 @@ async def _async_reconcile(hass: HomeAssistant) -> None:
                 registry.thermostat_name(hass, vtherm_uid),
                 _describe(err),
             )
-        except Exception:  # pylint: disable=broad-except
-            _LOGGER.exception(
-                "Follow device changes: unexpected failure while creating the switch "
-                "of %s",
-                registry.thermostat_name(hass, vtherm_uid),
-            )
-
-    created = registry.domain_data(hass).get(registry.DATA_CREATED, {})
-    for vtherm_uid in [uid for uid in created if uid not in eligible]:
-        await registry.async_remove_controls(hass, vtherm_uid)
 
 
 def _describe(err: ConfigEntryError) -> str:
@@ -304,49 +293,21 @@ def _describe(err: ConfigEntryError) -> str:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload an entry, releasing what this integration put in place.
-
-    Two cases, and they differ:
-
-    * a **dedicated entry** hosts no entity and only carries values. A thermostat's
-      switch lives on the global entry, so unloading a dedicated entry must leave
-      every switch alone — a reload of that entry would otherwise remove and
-      recreate a switch for no reason;
-    * the **last** entry going away withdraws everything this integration owns:
-      the switches, the pending adoption retries, the factory and the dashboard
-      declaration. A reload then starts from a clean state instead of duplicating
-      a declaration the registry would refuse.
-    """
-    data = registry.domain_data(hass)
-    entries = data.setdefault(registry.DATA_ENTRIES, {})
-    unloading = data.setdefault(registry.DATA_UNLOADING, set())
-    unloading.add(entry.entry_id)
-    try:
-        if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-            return False
-        entries.pop(entry.entry_id, None)
-        if entries:
-            # Another entry is still loaded and still hosts the switches.
+    """Unload a platform and move its switches to an applicable loaded entry."""
+    async with _reconcile_lock(hass):
+        data = registry.domain_data(hass)
+        entries = data.setdefault(registry.DATA_ENTRIES, {})
+        unloading = data.setdefault(registry.DATA_UNLOADING, set())
+        unloading.add(entry.entry_id)
+        try:
+            if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+                return False
+            entries.pop(entry.entry_id, None)
+            await _async_reconcile(hass)
+            if not entries:
+                registry.cancel_all_adoption_retries(hass)
+                _async_unregister_ui_plugin(hass)
+                factory.unregister_factory(hass)
             return True
-
-        # A retry scheduled for a thermostat outlives nothing: after the unload
-        # it would recreate an entity of an integration that is going away.
-        registry.cancel_all_adoption_retries(hass)
-        for vtherm_uid in list(data.get(registry.DATA_CREATED, {})):
-            await registry.async_remove_controls(hass, vtherm_uid)
-        _async_unregister_ui_plugin(hass)
-        # The factory is withdrawn so a reload registers a fresh one: a thermostat
-        # built meanwhile must not keep a factory belonging to an unloaded setup.
-        factory.unregister_factory(hass)
-        for transient in (
-            registry.DATA_CREATED,
-            registry.DATA_ENTITIES,
-            registry.DATA_MANAGERS,
-            registry.DATA_ADOPTION_RETRIES,
-            registry.DATA_INELIGIBLE,
-            registry.DATA_ADD_ENTITIES,
-        ):
-            data.pop(transient, None)
-        return True
-    finally:
-        unloading.discard(entry.entry_id)
+        finally:
+            unloading.discard(entry.entry_id)

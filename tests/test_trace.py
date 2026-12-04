@@ -183,7 +183,6 @@ def _policy_with_trace(hass: Any, **kwargs: Any) -> tuple[Any, Any]:
 
     thermostat = FakeThermostat(kwargs.pop("unique_id", "vtherm-uid-1"))
     manager, _ = _build_manager(hass, thermostat)
-    manager._gate_fallback = True  # pylint: disable=protected-access
     manager._refresh_values()  # pylint: disable=protected-access
     return manager, thermostat
 
@@ -210,7 +209,7 @@ async def test_the_trace_is_published_while_the_policy_is_enabled(hass: Any) -> 
 async def test_nothing_is_published_while_the_policy_is_disabled(hass: Any) -> None:
     """A switch that is off leaves the thermostat attributes untouched."""
     manager, _ = _policy_with_trace(hass)
-    manager._gate_fallback = False  # pylint: disable=protected-access
+    manager._gate_entity().is_on = False  # pylint: disable=protected-access
 
     attributes: dict[str, Any] = {"existing": "kept"}
     manager.add_custom_attributes(attributes)

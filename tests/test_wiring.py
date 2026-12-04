@@ -1,12 +1,13 @@
 """Task 7.1 and 7.2 — the integration wiring, and the optional dashboard.
 
-Task 7.1 is about **ordering**, and the order is the whole point: the global
-entry is created before anything is forwarded (the switch is hosted by it), the
-platform setup publishes the add-entities callback before the switches are
-created, the factory is in the shared registry before a thermostat can be built,
-and the UI contribution is declared last. A test that only asserted "everything
-happened" would pass on a wiring that created the switch first and the host
-later, which cannot work on a real core.
+Task 7.1 is about **ordering**, and the order is the whole point: the platform
+setup publishes the add-entities callback before the switches are created, the
+factory is in the shared registry before a thermostat can be built, and the UI
+contribution is declared last. A test that only asserted "everything happened"
+would pass on a wiring that created the switch before its host could carry it,
+which cannot work on a real core. Setup creates no configuration entry of its
+own: a switch is hosted by whichever applicable entry is loaded, so the global
+entry is a user choice, not a prerequisite.
 
 Task 7.2 is about **absence**: the dashboard is an ``after_dependencies`` entry,
 so the integration must install, create switches and drive the policy without it,
@@ -30,6 +31,8 @@ from custom_components.vtherm_follow_device_changes.const import (
     DASHBOARD_DOMAIN,
     DATA_STATIC_PATH_REGISTERED,
     DATA_UI_PLUGIN_REGISTERED,
+    DEDICATED_UNIQUE_ID_PREFIX,
+    DOMAIN,
     GLOBAL_ENTRY_UNIQUE_ID,
     PLATFORM_SWITCH,
     STATIC_URL,
@@ -74,47 +77,49 @@ def _ui_plugin_ids(hass: Any) -> list[str]:
     return [plugin.id for plugin in _plugins(hass)]
 
 
-def _dedicated_entry(make_entry: Any, uid: str = "vtherm-uid-1") -> Any:
-    """Build a dedicated entry carrying nothing but the built-in defaults."""
-    del make_entry  # the fixture is not needed to build the data
-    from homeassistant.config_entries import ConfigEntry
+def _dedicated_entry(hass: Any, make_entry: Any, uid: str = "vtherm-uid-1") -> Any:
+    """Register a dedicated entry carrying nothing but the built-in defaults.
 
-    from custom_components.vtherm_follow_device_changes.const import (
-        DEDICATED_UNIQUE_ID_PREFIX,
-        DOMAIN,
-    )
+    The entry is built by the production factory, so the fixture cannot drift from
+    the entry the config flow creates. It is added through
+    ``config_entries.async_add`` because the plugin resolves entries by reading the
+    entry registry: an entry built and returned without being added has no usable
+    identifier and is invisible to ``config_store.find_entries``, so nothing would
+    ever be hosted by it.
 
-    return ConfigEntry(
-        domain=DOMAIN,
-        unique_id=f"{DEDICATED_UNIQUE_ID_PREFIX}{uid}",
-        data=config_store.build_entry_data({}, uid),
-        options={},
-        title="A thermostat",
-    )
+    The returned setup handle is deliberately **not** awaited: these tests drive
+    ``async_setup_entry`` themselves, and awaiting it here would load the entry
+    first and make the tested path run twice.
+    """
+    entry = config_store.build_dedicated_entry(hass, uid, "A thermostat")
+    return hass.config_entries.async_add(entry)
 
 
 # ---------------------------------------------------------------------------
-# 7.1 — the global entry is created by the setup, not by the user
+# 7.1 — the setup creates no entry: the global one is created on demand
 # ---------------------------------------------------------------------------
 
 
-async def test_setup_creates_the_missing_global_entry(
+async def test_setup_creates_no_entry_of_its_own(
     hass: Any, make_entry: Any, module: Any
 ) -> None:
-    """A dedicated-only installation gains its global entry during setup.
+    """A dedicated-only installation gains no global entry during setup.
 
-    The switch is hosted by the global entry, so an installation whose only
-    entry is a dedicated one would have nowhere to host it. Creating the entry
-    here is what makes a setup begun without the UI form work.
+    The global entry holds defaults, not a requirement: a switch finds a host in
+    the dedicated entry, so creating a global entry here would install a
+    configuration the user never asked for. The values are the declared
+    defaults, because a setup must not invent settings either.
     """
     assert config_store.get_global_entry(hass) is None
 
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, _dedicated_entry(hass, make_entry)) is True
 
-    global_entry = config_store.get_global_entry(hass)
-    assert global_entry is not None, "the global entry was not created"
-    assert global_entry.unique_id == GLOBAL_ENTRY_UNIQUE_ID
-    # The values are the declared defaults: a setup must not invent settings.
+    assert (
+        config_store.get_global_entry(hass) is None
+    ), "the setup created a global entry nobody asked for"
+    assert [entry.unique_id for entry in hass.config_entries.async_entries(module.DOMAIN)] == [
+        f"{DEDICATED_UNIQUE_ID_PREFIX}vtherm-uid-1"
+    ]
     assert config_store.resolve_effective(hass, None).values == dict(
         config_store.DEFAULT_OPTIONS
     )
@@ -132,7 +137,7 @@ async def test_setup_does_not_create_a_second_global_entry(
     existing = add_global_entry({"candidate_delay_sec": 45})
     existing_id = existing.entry_id
 
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, _dedicated_entry(hass, make_entry)) is True
 
     entries = [
         entry
@@ -156,7 +161,7 @@ async def test_setup_forwards_the_switch_platform(
     reported as "nothing to do here". The forwarded platform is therefore the
     precondition asserted first.
     """
-    entry = _dedicated_entry(make_entry)
+    entry = _dedicated_entry(hass, make_entry)
     assert await module.async_setup_entry(hass, entry) is True
 
     forwarded = hass.config_entries.forwarded
@@ -177,7 +182,7 @@ async def test_setup_registers_the_manager_factory(
     from custom_components.vtherm_follow_device_changes import factory
 
     assert not factory.has_factory(hass)
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, _dedicated_entry(hass, make_entry)) is True
 
     assert factory.has_factory(hass), "the manager factory was not registered"
 
@@ -202,7 +207,7 @@ async def test_setup_serves_the_bundle_and_declares_the_contribution(
     """
     hass.config.components = {DASHBOARD_DOMAIN}
 
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, _dedicated_entry(hass, make_entry)) is True
 
     paths = hass.http.static_paths
     assert len(paths) == 1, "the bundle path was not registered exactly once"
@@ -236,7 +241,7 @@ async def test_a_reload_declares_the_contribution_once(
     assertion covers both, because they are two halves of the same reload.
     """
     hass.config.components = {DASHBOARD_DOMAIN}
-    entry = _dedicated_entry(make_entry)
+    entry = _dedicated_entry(hass, make_entry)
 
     from vtherm_api import VThermAPI
 
@@ -268,14 +273,16 @@ async def test_a_failed_static_path_does_not_publish_a_broken_plugin(
     hass.config.components = {DASHBOARD_DOMAIN}
     hass.http.raise_on_register = RuntimeError("Cannot serve this route")
 
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, _dedicated_entry(hass, make_entry)) is True
 
     assert _ui_plugin_ids(hass) == []
     assert hass.data[config_store.DOMAIN].get(DATA_STATIC_PATH_REGISTERED) is None
     hass.http.raise_on_register = None
     assert await module.async_setup(hass, {}) is True
     assert _ui_plugin_ids(hass) == [module.DOMAIN]
-    assert config_store.get_global_entry(hass) is not None
+    # The setup owns no entry: the global one is created on demand, by the card,
+    # never by a retry of the UI registration.
+    assert config_store.get_global_entry(hass) is None
 
 
 # ---------------------------------------------------------------------------
@@ -292,16 +299,15 @@ async def test_unload_withdraws_the_contribution(
     registry would make the reload a duplicate instead of a fresh declaration.
     """
     hass.config.components = {DASHBOARD_DOMAIN}
-    entry = _dedicated_entry(make_entry)
+    entry = _dedicated_entry(hass, make_entry)
     assert await module.async_setup_entry(hass, entry) is True
     assert _ui_plugin_ids(hass) == [module.DOMAIN]
 
-    # The setup created the global entry and loaded it, so it is an entry too:
-    # both have to go before the integration owns nothing.
+    # The dedicated entry is the only entry: unloading it empties the set, so the
+    # integration owns nothing again and must withdraw everything.
     global_entry = config_store.get_global_entry(hass)
-    assert global_entry is not None
+    assert global_entry is None
     assert await module.async_unload_entry(hass, entry) is True
-    assert await module.async_unload_entry(hass, global_entry) is True
 
     assert _ui_plugin_ids(hass) == [], "the declaration survived the unload"
 
@@ -316,30 +322,31 @@ async def test_unload_withdraws_the_factory(
     """
     from custom_components.vtherm_follow_device_changes import factory
 
-    entry = _dedicated_entry(make_entry)
+    entry = _dedicated_entry(hass, make_entry)
     assert await module.async_setup_entry(hass, entry) is True
     assert factory.has_factory(hass)
 
     global_entry = config_store.get_global_entry(hass)
-    assert global_entry is not None
+    assert global_entry is None
     assert await module.async_unload_entry(hass, entry) is True
-    assert await module.async_unload_entry(hass, global_entry) is True
 
     assert not factory.has_factory(hass), "the factory survived the unload"
 
 
 async def test_a_dedicated_unload_keeps_the_contribution_alive(
-    hass: Any, make_entry: Any, module: Any
+    hass: Any, make_entry: Any, add_global_entry: Any, module: Any
 ) -> None:
     """Unloading one dedicated entry leaves the switches and the declaration.
 
-    A dedicated entry carries values only; the switches live on the global entry
-    that is still loaded. Withdrawing the contribution on that unload would
-    remove the card of a thermostat that is still followed.
+    A dedicated entry carries values only; a thermostat whose switch is hosted by
+    the global entry keeps it, and withdrawing the contribution on the dedicated
+    unload would remove the card of a thermostat that is still followed.
     """
     hass.config.components = {DASHBOARD_DOMAIN}
-    entry = _dedicated_entry(make_entry)
+    entry = _dedicated_entry(hass, make_entry)
+    global_entry = add_global_entry()
     assert await module.async_setup_entry(hass, entry) is True
+    assert await module.async_setup_entry(hass, global_entry) is True
 
     assert await module.async_unload_entry(hass, entry) is True
 
@@ -354,13 +361,12 @@ async def test_unload_preserves_the_registered_static_path(
 ) -> None:
     """The route survives unload and is not registered again."""
     hass.config.components = {DASHBOARD_DOMAIN}
-    entry = _dedicated_entry(make_entry)
+    entry = _dedicated_entry(hass, make_entry)
     assert await module.async_setup_entry(hass, entry) is True
 
     global_entry = config_store.get_global_entry(hass)
-    assert global_entry is not None
+    assert global_entry is None
     assert await module.async_unload_entry(hass, entry) is True
-    assert await module.async_unload_entry(hass, global_entry) is True
 
     assert hass.data[config_store.DOMAIN].get(DATA_STATIC_PATH_REGISTERED) is True
 
@@ -374,13 +380,12 @@ async def test_a_reload_declares_the_contribution_again(
     the unload, and it is not duplicated by the second setup.
     """
     hass.config.components = {DASHBOARD_DOMAIN}
-    entry = _dedicated_entry(make_entry)
+    entry = _dedicated_entry(hass, make_entry)
 
     assert await module.async_setup_entry(hass, entry) is True
     global_entry = config_store.get_global_entry(hass)
-    assert global_entry is not None
+    assert global_entry is None
     assert await module.async_unload_entry(hass, entry) is True
-    assert await module.async_unload_entry(hass, global_entry) is True
     assert _ui_plugin_ids(hass) == []
 
     assert await module.async_setup_entry(hass, entry) is True
@@ -407,7 +412,7 @@ async def test_setup_without_the_dashboard_declares_nothing(
     hass.config.components = {"versatile_thermostat"}
     assert module.dashboard_available(hass) is False
 
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, _dedicated_entry(hass, make_entry)) is True
 
     assert (
         _ui_plugin_ids(hass) == []
@@ -427,7 +432,7 @@ async def test_setup_without_the_dashboard_logs_no_error(
     """
     hass.config.components = set()
 
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, _dedicated_entry(hass, make_entry)) is True
 
     offending = [
         record
@@ -443,6 +448,7 @@ async def test_the_switch_is_created_without_the_dashboard(
     make_entry: Any,
     module: Any,
     register_thermostat_entry: Any,
+    add_switch_callback: Any,
 ) -> None:
     """The switch exists and works with the dashboard absent.
 
@@ -452,11 +458,13 @@ async def test_the_switch_is_created_without_the_dashboard(
     leave the integration doing nothing.
     """
     hass.config.components = set()
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
+    dedicated = _dedicated_entry(hass, make_entry, thermostat.entry_id)
+    add_switch_callback(dedicated)
 
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, dedicated) is True
 
-    switch = hass.data[config_store.DOMAIN]["entities"].get("vtherm-uid-1")
+    switch = hass.data[config_store.DOMAIN]["entities"].get(thermostat.entry_id)
     assert switch is not None, "no switch was created without the dashboard"
     assert switch.is_on is False, "a freshly created switch must be off"
 
@@ -473,7 +481,7 @@ async def test_the_policy_factory_is_registered_without_the_dashboard(
 
     hass.config.components = set()
 
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, _dedicated_entry(hass, make_entry)) is True
 
     assert factory.has_factory(
         hass
@@ -490,7 +498,7 @@ async def test_a_dashboard_installed_later_is_picked_up_on_reload(
     later change cannot quietly promise more than the code delivers.
     """
     hass.config.components = set()
-    entry = _dedicated_entry(make_entry)
+    entry = _dedicated_entry(hass, make_entry)
     assert await module.async_setup_entry(hass, entry) is True
     assert _ui_plugin_ids(hass) == []
 
@@ -569,13 +577,19 @@ async def test_the_switch_is_created_with_no_core_follow_data(
 
     hass.states.get = _spy
 
-    assert await module.async_setup_entry(hass, _dedicated_entry(make_entry)) is True
+    assert await module.async_setup_entry(hass, _dedicated_entry(hass, make_entry)) is True
 
     expected = registry.fresh_entity_id(hass, "vtherm-uid-1")
     assert (
         entity_registry.async_get(expected) is not None
     ), "the switch was not registered without the core Follow data"
-    assert not reads, f"the setup read a state it should not need: {reads}"
+    # Reading the identifier the switch is about to take is how the conflict check
+    # proves no unrelated entity already answers to it. What must never happen is a
+    # read of the core Follow entity, on which the switch used to depend.
+    follow_reads = [
+        entity_id for entity_id in reads if entity_id.endswith(HISTORICAL_SWITCH_UNIQUE_ID_SUFFIX)
+    ]
+    assert not follow_reads, f"the setup read a core Follow state it must not need: {follow_reads}"
 
     offending = [
         record for record in caplog.records if record.levelname in {"ERROR", "CRITICAL"}

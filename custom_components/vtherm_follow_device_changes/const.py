@@ -114,9 +114,7 @@ ADOPTION_RETRY_MAX_ATTEMPTS = 5
 # hass.data layout
 # ---------------------------------------------------------------------------
 
-#: Callbacks adding entities, by entry id then platform. The platform is set up
-#: for the global entry, and the creation of a switch is driven by the
-#: thermostat lifecycle, not by an entry of this integration.
+#: Callbacks adding entities, by plugin entry id then platform.
 DATA_ADD_ENTITIES = "add_entities"
 
 #: Thermostats whose switch was created, with the id of the hosting entry.
@@ -138,10 +136,7 @@ DATA_MANAGERS = "managers"
 #: factory another instance already put there.
 DATA_FACTORY_REGISTERED = "factory_registered"
 
-#: Entry ids currently loading, by id, so an unload knows whether another entry
-#: still hosts the switches. The switches belong to the global entry, but a
-#: dedicated entry unloading must leave them alone: only the **last** entry
-#: going away withdraws what this integration owns.
+#: Loaded plugin entries, by entry id, for the shared integration lifecycle.
 DATA_ENTRIES = "entries"
 
 #: Entry ids currently unloading: a create triggered by a leftover event must
@@ -216,9 +211,6 @@ ERR_OUT_OF_RANGE = "out_of_range"
 #: A batch was refused because at least one value did not conform. The per-key
 #: map travels with the refusal, so the caller can mark every faulty field.
 ERR_INVALID_VALUES = "invalid_values"
-
-#: A dedicated entry cannot be seeded: no global entry exists.
-ERR_NO_GLOBAL_ENTRY = "no_global_entry"
 
 #: Error key raised when the identifier to adopt belongs to an unrelated entity.
 #: It is translated in both catalogues and names the conflicting entity.
@@ -516,6 +508,7 @@ ERR_NO_CONFIG_ENTRY = "no_config_entry"
 DATA_WS_REGISTERED = "ws_registered"
 DATA_CONFIG_LOCK = "config_lock"
 DATA_CONFIG_SUBSCRIBED = "config_subscribed"
+DATA_RECONCILE_LOCK = "reconcile_lock"
 
 # ---------------------------------------------------------------------------
 # VTherm Dashboard contribution

@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from vtherm_api.log_collector import get_vtherm_logger
 
@@ -31,7 +30,6 @@ from .const import (
     DOMAIN,
     ENTITY_SWITCH_SUFFIX,
     PLATFORM_SWITCH,
-    VT_DOMAIN,
 )
 from .config_store import get_dedicated_entry
 from .registry import switch_unique_id, thermostat_device
@@ -71,30 +69,6 @@ class SwitchRestoreData(ExtraStoredData):
         return {_STATE_VERSION_KEY: _STATE_VERSION, "value": self.value}
 
 
-def _device_info_for(hass: "HomeAssistant", vtherm_uid: str) -> DeviceInfo:
-    """Return the device info attaching an entity to the thermostat device.
-
-    The identifiers of the existing device are reused when the device can be
-    found, which attaches the entity to **that** device whatever its current
-    identifiers are. When the device cannot be read — a bare test instance, or a
-    thermostat whose device is not created yet — the thermostat integration's
-    documented identifier is used instead, so the attachment still happens once
-    the device exists.
-    """
-    device = thermostat_device(hass, vtherm_uid)
-    if device is not None:
-        identifiers = getattr(device, "identifiers", None)
-        if identifiers:
-            return DeviceInfo(identifiers=set(identifiers))
-        name = getattr(device, "name_by_user", None) or getattr(device, "name", None)
-        if name:
-            return DeviceInfo(
-                identifiers={(VT_DOMAIN, vtherm_uid)},
-                name=str(name),
-            )
-    return DeviceInfo(identifiers={(VT_DOMAIN, vtherm_uid)})
-
-
 class FollowDeviceChangesEntity(RestoreEntity):
     """A restorable entity attached to the device of its thermostat.
 
@@ -114,7 +88,8 @@ class FollowDeviceChangesEntity(RestoreEntity):
         self._entry_id = entry_id
         self._attr_unique_id = switch_unique_id(vtherm_uid)
         self._attr_translation_key = ENTITY_SWITCH_SUFFIX
-        self._attr_device_info = _device_info_for(hass, vtherm_uid)
+        # DeviceInfo would create a device owned by the plugin config entry.
+        self.device_entry = thermostat_device(hass, vtherm_uid)
         self._value: bool | None = None
 
     # -- identity -----------------------------------------------------------

@@ -33,8 +33,9 @@ which is an installation constraint, not a code guard shipped by this plugin.
 **New integration** `vtherm_follow_device_changes`, a HACS-published Home Assistant custom
 component with a config flow and two entry shapes:
 
-- one **global** entry, created automatically on first install, holding installation-wide
-  defaults;
+- an **optional global** entry, holding installation-wide defaults, created only when a user
+  creates it from the configuration flow — setting up the integration creates no entry, so an
+  installation that configures nothing simply uses the built-in defaults;
 - optional **dedicated** entries, one per thermostat, that fully replace the global values
   for that thermostat (no partial inheritance). The thermostat has to be a thermostat **over a
   climate** (valve regulation included): a thermostat over a switch or over a valve is not
@@ -56,9 +57,12 @@ WebSocket write path:
 | `restart_candidate_on_duplicate` | duplicate silently ignored   | false   | —                                    |
 
 **New per-thermostat switch**, created for every `thermostat_over_climate` as soon as the
-integration is installed, attached to the VTherm device, off by default, restoring its state.
-It adopts the historical `entity_id` of the core switch through the entity registry rather
-than deriving it, so a rename inside Home Assistant is preserved.
+integration is set up, attached to the VTherm device, off by default, restoring its state.
+It is hosted by the thermostat's own dedicated entry while that entry is loaded, otherwise by
+the global entry, so it exists without any configuration and moves between entries without
+changing its `entity_id` or its state. It adopts the historical `entity_id` of the core switch
+through the entity registry rather than deriving it, so a rename inside Home Assistant is
+preserved.
 
 **New policy engine.** The plugin implements the follow rules on top of the published
 contracts: echo and ambiguity filtering against `last_sent_temperature`, real compiled-state

@@ -9,8 +9,8 @@
 ## 2. Declared field table and configuration store
 
 - [x] 2.1 Declare `CONFIG_FIELDS` (ordered tuple of key/kind/min/max/step/unit) and `DEFAULT_OPTIONS` in `const.py` for the five settings, with `candidate_delay_sec` bounded at the 30 s preset-expiration hold limit; verify with a unit test asserting the order, the default of every field, and that every default satisfies its own bounds.
-- [x] 2.2 Implement `config_store.py`: `find_entries`, `resolve_effective` (dedicated → global → defaults, no per-key fallback), `validate_values` (unknown key, invalid type, out of range, reporting every faulty key), `build_entry_data`, `make_dedicated_entry` seeded from the effective values; verify with unit tests for: dedicated fully replaces global, fallback to defaults with no entry, seeding requires a global entry, two faulty keys both reported, unknown key refused, and no partial inheritance.
-- [x] 2.3 Implement `config_flow.py`: `async_step_user` as a routing step — a menu dispatching to `async_step_default_settings` (creating the global entry when none exists, fixed installation-wide unique id, abort when configured) or to `async_step_thermostat` (a climate entity selector rejecting a non-thermostat target, one dedicated entry per thermostat) while the global entry is missing, and opening `async_step_thermostat` directly once it exists, so no entry point click can abort; `async_step_reconfigure` preserving the target, and the options flow built from `CONFIG_FIELDS`; verify with config-flow unit tests for the menu, the direct thermostat form once the global entry exists, a dedicated entry added while the global one exists, first install, no duplicate global entry, duplicate dedicated entry abort, invalid target, and reconfigure preserving the target.
+- [x] 2.2 Implement `config_store.py`: `find_entries`, `resolve_effective` (dedicated → global → defaults, no per-key fallback), `validate_values` (unknown key, invalid type, out of range, reporting every faulty key), `build_entry_data`, `make_dedicated_entry` seeded from the effective values (global settings when one exists, built-in defaults otherwise); verify with unit tests for: dedicated fully replaces global, fallback to defaults with no entry, seeding succeeds without a global entry, two faulty keys both reported, unknown key refused, and no partial inheritance.
+- [x] 2.3 Implement `config_flow.py`: `async_step_user` as a routing step — a menu dispatching to `async_step_default_settings` (creating the global entry when none exists, fixed installation-wide unique id, abort when configured) or to `async_step_thermostat` (a climate entity selector rejecting a non-thermostat target, one dedicated entry per thermostat) while the global entry does not exist, and opening `async_step_thermostat` directly once it exists, so no entry point click can abort, setting the integration up never creating an entry; `async_step_reconfigure` preserving the target, and the options flow built from `CONFIG_FIELDS`; verify with config-flow unit tests for the menu, the direct thermostat form once the global entry exists, a dedicated entry added while the global one exists, first install, no duplicate global entry, duplicate dedicated entry abort, invalid target, and reconfigure preserving the target.
 - [x] 2.6 Restrict the target of a dedicated entry to a thermostat the policy can drive: refuse a thermostat over a switch and a thermostat over a valve at the target field, and accept a valve-regulated thermostat over a climate; verify with config-flow unit tests for the three cases, the refusal creating no entry, and the refusal message naming the unsupported type.
 - [x] 2.4 Add an options form test asserting each rendered field carries the declared bounds, step, unit and order, so the form cannot drift from the validator; verify the test fails if a bound in `CONFIG_FIELDS` is changed without changing the form.
 - [x] 2.5 Add tests asserting entry data wins over obsolete stored options for the same key.
@@ -38,12 +38,45 @@
 > (import cassé dans `switch.py` et `__init__.py`), et le stub `ExtraStoredData`
 > manquait dans `conftest.py`.
 
-- [x] 3.1 Implement `registry.py` eligibility plus `prepare_entity_ids`, which resolves a target identifier (historical identifier found in the live and deleted registry entries on the thermostat device, else a fresh slug), pre-registers the entity under the global entry with a suggested object id, then renames it to the target and stores an adoption flag; verify with tests for: existing identifier adopted, user-renamed identifier preserved, adoption idempotent across repeated runs, and never accepting a platform-suffixed identifier.
+- [x] 3.1 Implement `registry.py` eligibility plus `prepare_entity_ids`, which resolves a target identifier (historical identifier found in the live and deleted registry entries on the thermostat device, else a fresh slug), pre-registers the entity under the entry hosting its switch (the thermostat's dedicated entry when loaded, else the global entry) with a suggested object id and the thermostat's device, then renames it to the target and stores an adoption flag; verify with tests for: existing identifier adopted, user-renamed identifier preserved, adoption idempotent across repeated runs, and never accepting a platform-suffixed identifier.
 - [x] 3.2 Implement the deferral path: when the historical identifier is still owned by the previous implementation, create no entity, schedule a retry, and retry successfully once the identifier is free; verify with a test that simulates the identifier becoming free and asserts the switch appears with the exact target identifier and that no suffixed duplicate was ever created.
 - [x] 3.3 Implement the conflict path: when the target identifier belongs to an unrelated entity, setup fails for that thermostat with an explicit error and leaves the other entity untouched; verify with a test asserting the error message identifies the conflicting entity.
 - [x] 3.4 Implement `entity.py` and `switch.py`: one switch per eligible thermostat created at install without any dedicated entry, attached to the thermostat device, `entity_category` config, off when new, restoring via stored data → dedicated-entry seed → last state of the adopted identifier → off; verify with tests for a fresh switch being off, a restored switch staying on, and the switch being attached to the thermostat device rather than the integration's.
 - [x] 3.5 Add eligibility tests: a thermostat over a climate gets a switch (valve regulation included); a thermostat over a switch and a thermostat over a valve get none; a thermostat created after installation gets its switch without reinstalling; a thermostat deleted or reconfigured to an incompatible type loses its switch while the others keep theirs.
 - [x] 3.6 Wire the switch to the policy gate: turning it off stops the policy and discards a pending decision without touching the stored configuration, turning it on resumes with the effective configuration; verify with a test asserting the dedicated entry is unchanged across an off/on cycle.
+
+> **Révision du 2026-12-04 — l'entrée globale devient optionnelle, le switch est hébergé.**
+>
+> Le lot 3 avait été conçu autour d'une entrée globale créée au premier démarrage,
+> et donc d'un switch toujours porté par elle. Ce modèle ne tenait pas : il
+> obligeait à créer une entrée que l'utilisateur n'avait pas demandée, il
+> empêchait de configurer un seul thermostat sans adopter des réglages
+> d'installation, et il rendait la suppression de l'entrée globale destructrice
+> pour tous les switchs. Les corrections suivantes ont été appliquées :
+> * `__init__.py` ne crée plus aucune entrée ; l'entrée globale n'existe que si
+>   l'utilisateur la crée depuis le flux de configuration ;
+> * `registry.hosting_entry` choisit l'entrée qui porte le switch — l'entrée
+>   dédiée du thermostat si elle est chargée, sinon l'entrée globale, sinon
+>   aucune — et une passe de réconciliation (`_async_reconcile`, sous
+>   `DATA_RECONCILE_LOCK`) déplace les switchs quand une entrée apparaît, est
+>   rechargée ou disparaît ;
+> * `make_dedicated_entry` sème depuis les valeurs effectives (globales si
+>   l'entrée existe, défauts sinon) : `ERR_NO_GLOBAL_ENTRY` et le refus
+>   `no_global_entry` sont supprimés ;
+> * `entity.py` ne construit plus de `DeviceInfo` : le switch affecte
+>   `Entity.device_entry` à partir du device réel du thermostat, sinon
+>   l'entrée du plugin créerait un device concurrent (règle consignée dans les
+>   pièges du dépôt cœur) ;
+> * `eligible_thermostats` identifie un thermostat par `entry.entry_id`, qui est
+>   bien son `unique_id` côté cœur ;
+> * `prepare_entity_ids` **reprend** désormais le switch historique laissé par
+>   l'implémentation précédente (ligne de registre réécrite en place) dès lors
+>   qu'il ne publie plus d'état et que son entrée thermostat n'est pas en cours
+>   d'installation ; dans ce dernier cas seulement, la création est reportée.
+>
+> Les spécifications `follow-configuration` et `follow-activation`, la conception
+> (§ 7, § 8, § 14, risques, questions ouvertes), la proposition et les tâches
+> ci-dessus ont été réalignées sur ce modèle.
 
 ## 4. Policy engine
 
@@ -355,7 +388,7 @@
 > (`entry.data`) et d'autres l'attendent pour la charger ; les deux usages sont
 > légitimes, et le wrapper ne tranche pas entre eux.
 
-- [x] 7.1 Wire `__init__.py`: create the global entry when missing, set up the switch platform, register the manager factory, register the static path for the bundle, declare the UI contributions when the dashboard is present, and remove all declarations on unload without duplicating them on reload; verify with setup/unload/reload tests asserting the contribution is declared exactly once and removed on unload.
+- [x] 7.1 Wire `__init__.py`: set up the switch platform without creating any entry, reconcile the switches of every eligible thermostat once the platform is forwarded and on every entry or registry change, register the manager factory, register the static path for the bundle, declare the UI contributions when the dashboard is present, and remove all declarations on unload without duplicating them on reload; verify with setup/unload/reload tests asserting the contribution is declared exactly once and removed on unload.
 - [x] 7.2 Guard the dashboard declaration so its absence logs no error and leaves the switch and the policy fully working; verify with a setup test where the dashboard integration is not loaded.
 - [x] 7.3 Add translations FR and EN for every field, verdict, scope label, empty state, annotation and error message; verify key parity between the two files and that no user-visible string is missing from either catalogue.
 

@@ -33,7 +33,6 @@ from custom_components.vtherm_follow_device_changes.const import (
     CONFIG_FIELDS,
     DEFAULT_OPTIONS,
     ERR_INVALID_TYPE,
-    ERR_NO_GLOBAL_ENTRY,
     ERR_OUT_OF_RANGE,
     ERR_UNKNOWN_FIELD,
     KIND_BOOLEAN,
@@ -340,12 +339,14 @@ def test_seeding_copies_the_effective_values(hass, add_global_entry) -> None:
     assert "Living room" in seed.title
 
 
-def test_seeding_requires_a_global_entry(hass) -> None:
-    """Without a global entry there is nothing to personalise."""
-    with pytest.raises(config_store.ConfigStoreError) as raised:
-        config_store.make_dedicated_entry(hass, "vtherm-uid-1", "Living room")
+def test_seeding_works_without_a_global_entry(hass) -> None:
+    """A thermostat can be personalised without one: the defaults are the seed."""
+    seed = config_store.make_dedicated_entry(hass, "vtherm-uid-1", "Living room")
 
-    assert raised.value.code == ERR_NO_GLOBAL_ENTRY
+    assert seed.data[CONF_TARGET_VTHERM] == "vtherm-uid-1"
+    for field in CONFIG_FIELDS:
+        assert seed.data[field.key] == DEFAULT_OPTIONS[field.key]
+    assert seed.unique_id == f"{config_store.DEDICATED_UNIQUE_ID_PREFIX}vtherm-uid-1"
 
 
 def test_a_seeded_entry_is_complete() -> None:

@@ -175,14 +175,22 @@ The switch is created through the registry, not by deriving an identifier:
    (including deleted entries) for the same device, matched by the historical unique-id suffix;
    otherwise a fresh `switch.<slug>_follow_device_changes`.
 2. Create the registry entry with `async_get_or_create(domain="switch", platform=DOMAIN,
-   unique_id=f"{vtherm_unique_id}_follow_device_changes", config_entry=<global entry>,
-   suggested_object_id=<target without domain>)`. Never let Home Assistant append a numeric
-   suffix: if the returned `entity_id` differs from the target, the case is handled below.
-3. When the target is still owned by the previous implementation, **defer**: the platform setup
-   returns no entity for that thermostat yet and schedules a retry. It does not create a
-   suffixed duplicate.
-4. Once free, `async_update_entity(entity_id, new_entity_id=target, config_entry_id=...)` and
-   mark the entry with a stored adoption flag so that later runs skip the whole path.
+   unique_id=f"{vtherm_unique_id}_follow_device_changes", config_entry=<the hosting entry>,
+   device_id=<the thermostat's device>, suggested_object_id=<target without domain>)`. Never let
+   Home Assistant append a numeric suffix: if the returned `entity_id` differs from the target,
+   the case is handled below.
+3. When the target is still owned by the previous implementation, decide between **adopting** it
+   and **deferring**. Adoption is a registry rewrite (`async_update_entity_platform` with the new
+   platform, the new unique id and the hosting entry), so it is safe once the old entity no
+   longer publishes state; it is unsafe while its thermostat entry is `SETUP_IN_PROGRESS`,
+   because the core may create the entity again during its own setup. The rule is therefore: if
+   the target is still in `entity_sources(hass)` or its thermostat entry is being set up,
+   **defer** — the platform setup returns no entity for that thermostat yet and schedules a
+   retry; otherwise adopt, and never create a suffixed duplicate.
+4. Once the identifier is settled, `async_update_entity(entity_id, new_entity_id=target,
+   config_entry_id=...)` and mark the entry with a stored adoption flag so that later runs skip
+   the whole path — including across a handover to another hosting entry, where only
+   `config_entry_id` is refreshed.
 
 Why not derive the identifier: the historical identifier derives from the *device name*, which
 the user may have renamed, and the plugin's identifier derives from the VTherm unique id. They
@@ -196,20 +204,34 @@ off.
 
 ### 8. Two entry shapes, resolved flat
 
-`global` entry (`unique_id = DOMAIN`, auto-created on first setup) and dedicated entries
-(`unique_id = f"{DOMAIN}-{vtherm_uid}"`). Resolution is `dedicated` → `global` → defaults, with
-**no** per-key fallback from the global entry into a dedicated one. The alternative — partial
-inheritance — was rejected: it makes a dedicated entry's behaviour depend on a global edit made
-later, and the card could no longer say what a value is.
+`global` entry (`unique_id = DOMAIN`, created on demand by the configuration flow) and dedicated
+entries (`unique_id = f"{DOMAIN}-{vtherm_uid}"`). Resolution is `dedicated` → `global` →
+defaults, with **no** per-key fallback from the global entry into a dedicated one. The
+alternative — partial inheritance — was rejected: it makes a dedicated entry's behaviour depend
+on a global edit made later, and the card could no longer say what a value is.
 
 `CONFIG_FIELDS` is a single ordered tuple of `ConfigField(key, kind, min, max, step, unit)`
 consumed by the options form builder, the WebSocket write validator and the card's layout. One
 declaration means the form cannot drift from the validator. Writes are validated all-at-once and
 report every faulty key, so the card can mark several fields in one round trip.
 
-Because the switch is created at install, before any dedicated entry exists, the switch is
-hosted by the **global** entry. A dedicated entry therefore carries values only, never
-entities — which is why deleting a dedicated entry cannot delete a switch.
+The global entry is **optional**. Setting up the integration creates no entry: a fresh
+installation resolves every thermostat to the built-in defaults, and the global entry exists only
+once a user creates it from the configuration flow. That is what lets a user configure one
+thermostat without adopting installation-wide settings, and it is why the flow offers a menu
+while the global entry is absent and opens the thermostat branch directly afterwards.
+
+Because no entry is created at setup, the switch cannot be tied to one. It is **hosted** by
+whichever of the thermostat's entries is loaded and carries the platform: the dedicated entry
+first, the global entry as fallback, and nothing when neither is loaded. The switch therefore
+carries values and identity but never determines which entry owns them: adding a dedicated entry
+moves the switch to it, removing that entry moves it back to the global one, and removing the
+global entry takes it away only when no dedicated entry can host it. The `entity_id` and the
+on/off state are preserved across every handover, because the handover rewrites the registry
+row rather than recreating the entity.
+
+A dedicated entry therefore carries values, and hosts the switch while it is loaded. Deleting it
+deletes no switch as long as another entry can host it.
 
 ### 9. One implementation per thermostat, two switches never coexist usefully
 
@@ -309,13 +331,13 @@ maintainers read the same shapes:
 
 ```
 custom_components/vtherm_follow_device_changes/
-  __init__.py          setup/unload, factory registration, static path, UI registration
+  __init__.py          setup/unload, reconcile pass, factory registration, static path, UI registration
   const.py             DOMAIN, CONFIG_FIELDS, DEFAULT_OPTIONS, verdicts, CSS/theme names
   config_flow.py       global + dedicated flows, reconfigure, options flow
   config_store.py      find entries, resolve effective, validate, seed a dedicated entry
-  registry.py          eligible thermostats + entity_id adoption
-  switch.py            one switch per thermostat, hosted by the global entry
-  entity.py            shared restore cascade and device resolution
+  registry.py          eligible thermostats, hosting entry + entity_id adoption
+  switch.py            one switch per thermostat, hosted by the applicable loaded entry
+  entity.py            shared restore cascade; the switch takes the thermostat's device entry
   factory.py           FeatureManagerFactory: name / supports / create
   manager.py           the policy: observations, candidates, budget, trace
   trace.py             bounded deque, serialization, verdict vocabulary
@@ -333,6 +355,11 @@ ui/                    TypeScript sources, vite config, vitest suites
   there, and compensating would mean reading the recalibration state, which is core-private.
 - **Two switches during the transition** → installation constraint documented in the README: turn
   the core switch off before enabling the plugin's. No code guard, by explicit decision.
+- **A deleted legacy switch is adopted rather than recreated** → its registry row is rewritten in
+  place (`platform`, `unique_id`, `config_entry_id`), so the `entity_id`, the device and the
+  restored on/off state survive. Guarded by `entity_sources` plus `SETUP_IN_PROGRESS`, because a
+  thermostat still setting up may recreate the entity it owns; outside those two conditions the
+  core no longer has code that publishes it.
 - **`entity_id` adoption races** a core that still holds the identifier → deferral plus retry;
   the adoption never accepts a suffixed identifier, so the worst case is a late switch, not a
   duplicate.
@@ -356,14 +383,16 @@ ui/                    TypeScript sources, vite config, vitest suites
 2. Document the transition in the README: turn the core switch **off** before turning the
    plugin's switch **on**, and expect the switch to adopt its existing identifier.
 3. Deploy and verify on a test instance: the switch adopts its identifier, keeps its restored
-   state, and drives the policy.
+   state, and drives the policy — with or without a global entry, since an installation that
+   configures only one thermostat never creates one.
 4. Rollback is uninstalling the plugin: the core feature is untouched, and the adopted
    identifier returns to being an orphan the core did not own — the core switch keeps working.
 5. The core removal lands later, in the core's own release; this plugin needs no change then.
 
 ## Open Questions
 
-- Whether the deferred adoption needs a dedicated retry scheduler or can reuse the existing
-  reload of the global entry — deferrable, it changes neither the specs nor the task order.
+- Whether the deferred adoption needs a dedicated retry scheduler or can reuse the reconcile pass
+  driven by the entry and registry subscriptions — answered in favour of both: a bounded timer for
+  the deferred case, and the reconcile pass for hosting and class changes.
 - Whether the overview widget should later show a short history instead of the last few
   decisions — deferrable, the trace already carries the data.

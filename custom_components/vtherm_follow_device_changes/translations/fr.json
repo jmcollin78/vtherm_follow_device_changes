@@ -53,7 +53,6 @@
     "abort": {
       "already_configured": "Ce thermostat possède déjà une configuration de suivi dédiée.",
       "global_already_configured": "Les réglages de suivi par défaut sont déjà configurés.",
-      "global_not_configured": "Les réglages de suivi par défaut sont absents. Rechargez l'intégration pour les recréer.",
       "unknown_entry": "Cette configuration n'existe plus.",
       "reconfigure_successful": "La configuration a été mise à jour."
     }

@@ -53,7 +53,6 @@
     "abort": {
       "already_configured": "This thermostat already has a dedicated follow configuration.",
       "global_already_configured": "The default follow settings are already configured.",
-      "global_not_configured": "The default follow settings are missing. Reload the integration to recreate them.",
       "unknown_entry": "This configuration no longer exists.",
       "reconfigure_successful": "The configuration was updated."
     }

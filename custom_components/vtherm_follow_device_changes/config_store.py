@@ -36,10 +36,8 @@ from .const import (
     DOMAIN,
     ERR_INVALID_TYPE,
     ERR_INVALID_VALUES,
-    ERR_NO_GLOBAL_ENTRY,
     ERR_OUT_OF_RANGE,
     ERR_UNKNOWN_FIELD,
-    GLOBAL_ENTRY_TITLE,
     GLOBAL_ENTRY_UNIQUE_ID,
     KIND_BOOLEAN,
     KIND_INTEGER,
@@ -173,64 +171,6 @@ def get_dedicated_entry(hass: Any, vtherm_uid: str) -> ConfigEntry | None:
     """Return the entry dedicated to one thermostat, when it exists."""
     _, dedicated_entry = find_entries(hass, vtherm_uid)
     return dedicated_entry
-
-
-async def ensure_global_entry(hass: Any) -> ConfigEntry | None:
-    """Create the installation-wide defaults entry when it is missing.
-
-    The switch is created at install time and hosted by the global entry, so the
-    entry must exist as soon as the integration is set up: without it no switch
-    could be hosted, and the policy would have nowhere to resolve its defaults
-    from. The form of ``async_step_default_settings`` and this function create
-    the same entry, so an installation begun through the UI and one begun by a
-    setup are indistinguishable afterwards.
-
-    An existing entry is returned untouched: creating a second one is impossible
-    (the unique id is fixed), and merging values into an existing entry would
-    silently rewrite an installation the user configured.
-
-    Returns:
-        The global entry, the pre-existing one or the one just created, or
-        ``None`` when Home Assistant refused to add it — a refusal is logged and
-        does not fail the setup, because the switch and the policy can still be
-        served from the built-in defaults while the entry is missing.
-    """
-    existing = get_global_entry(hass)
-    if existing is not None:
-        return existing
-
-    entry = _build_global_entry()
-    try:
-        # ``ConfigEntries.async_add`` is a coroutine on a real core and a plain
-        # call in the test stub. Awaiting only an awaitable keeps one code path
-        # for both instead of a test-only branch.
-        result = hass.config_entries.async_add(entry)
-        if hasattr(result, "__await__"):
-            await result
-    except Exception:  # pylint: disable=broad-except
-        # Home Assistant may refuse the add (a concurrent creation, an entry
-        # already present under the same id). Setup must not fail for that: the
-        # next setup retries, and the defaults keep the policy working meanwhile.
-        _LOGGER.exception(
-            "%s - the global entry could not be created; "
-            "the built-in defaults stay in force",
-            DOMAIN,
-        )
-        return get_global_entry(hass)
-    _LOGGER.debug("%s - global entry created", DOMAIN)
-    return entry
-
-
-def _build_global_entry() -> ConfigEntry:
-    """Build the global entry, with the arguments the real constructor requires.
-
-    ``ConfigEntry`` takes its fields as keyword-only arguments, several of which
-    have no default (``data``, ``domain``, ``minor_version``, ``source``,
-    ``title``, ``unique_id``, ``version``, ``discovery_keys``, ``subentries_data``)
-    and turns ``data`` into an immutable mapping. Every argument is supplied here
-    so the construction works on a real core and on the test stub alike.
-    """
-    return _build_entry(GLOBAL_ENTRY_TITLE, GLOBAL_ENTRY_UNIQUE_ID, build_entry_data(DEFAULT_OPTIONS))
 
 
 def _build_entry(title: str, unique_id: str, data: dict[str, Any]) -> ConfigEntry:
@@ -455,9 +395,8 @@ def make_dedicated_entry(
 ) -> DedicatedSeed:
     """Build the seed of a dedicated entry for one thermostat.
 
-    Creating an override must not change behaviour before the user edits
-    anything, so the seed is the **effective** configuration in force at that
-    moment, not the built-in defaults.
+    Seed the entry from the effective values: global settings when configured,
+    or built-in defaults for a standalone dedicated configuration.
 
     Args:
         hass: The Home Assistant instance holding the config entries.
@@ -467,18 +406,7 @@ def make_dedicated_entry(
     Returns:
         The title, the complete data and the unique id of the entry to create.
 
-    Raises:
-        ConfigStoreError: ``no_global_entry`` when the global entry is absent:
-            without it there is nothing to personalise, and seeding defaults
-            into a fresh entry would silently change an installation the user
-            never configured.
     """
-    if get_global_entry(hass) is None:
-        raise ConfigStoreError(
-            ERR_NO_GLOBAL_ENTRY,
-            "a dedicated entry is seeded from the global entry, which does not exist",
-        )
-
     effective = resolve_effective(hass, vtherm_uid)
     return DedicatedSeed(
         title=DEDICATED_TITLE.format(title),

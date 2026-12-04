@@ -644,7 +644,8 @@ def _install_homeassistant_stubs() -> None:
     class _FakeRegistry:
         """Shared shape of the entity and device registry stubs."""
 
-        def __init__(self) -> None:
+        def __init__(self, hass: Any = None) -> None:
+            self.hass = hass
             self.entities: dict[str, Any] = {}
             self.deleted_entities: dict[str, Any] = {}
             self.devices: dict[str, Any] = {}
@@ -720,6 +721,45 @@ def _install_homeassistant_stubs() -> None:
             }
             return entry
 
+        def async_update_entity_platform(
+            self,
+            entity_id: str,
+            new_platform: str,
+            *,
+            new_unique_id: str | None = None,
+            new_config_entry_id: str | None = None,
+            **_ignored: Any,
+        ) -> Any:
+            """Move a registry entry to another integration, keeping its id.
+
+            This is the operation the plugin uses to take over the switch the core
+            left behind, so the stub refuses it under the same condition as Home
+            Assistant: an entity that currently publishes a state cannot be
+            migrated, and neither can one linked to a config entry unless the new
+            one is named.
+            """
+
+            if entity_id in self.hass.data.get("entity_sources", {}):
+                raise ValueError(
+                    "Only entities that haven't been loaded can be migrated"
+                )
+            entry = self.entities.get(entity_id)
+            if entry is None:
+                raise KeyError(entity_id)
+            if new_config_entry_id is None and getattr(
+                entry, "config_entry_id", None
+            ):
+                raise ValueError(
+                    f"new_config_entry_id required because {entity_id} is already "
+                    "linked to a config entry"
+                )
+            entry.platform = new_platform
+            if new_unique_id is not None:
+                entry.unique_id = new_unique_id
+            if new_config_entry_id is not None:
+                entry.config_entry_id = new_config_entry_id
+            return entry
+
         def async_remove(self, entity_id: str) -> None:
             """Remove a live entry, moving it to the deleted ones.
 
@@ -731,9 +771,21 @@ def _install_homeassistant_stubs() -> None:
             if entry is not None:
                 self.deleted_entities[entity_id] = entry
 
+    def _entity_registry_get(hass: Any) -> Any:
+        """Return the shared entity registry of ``hass``.
+
+        The stub keeps one registry per ``hass`` so a test that inserts a row
+        before the plugin runs sees the same rows the plugin sees.
+        """
+        registry = hass.data.get("entity_registry")
+        if registry is None:
+            registry = _FakeRegistry(hass)
+            hass.data["entity_registry"] = registry
+        return registry
+
     entity_registry_module = _module(
         "homeassistant.helpers.entity_registry",
-        async_get=lambda hass: hass.data.setdefault("entity_registry", _FakeRegistry()),
+        async_get=_entity_registry_get,
         RegistryEntry=types.SimpleNamespace,
         RegistryEntryDisabler=types.SimpleNamespace,
         RegistryEntryHider=types.SimpleNamespace,
@@ -877,6 +929,10 @@ def _install_homeassistant_stubs() -> None:
         Entity=Entity,
         EntityCategory=_enum("EntityCategory", "CONFIG", "DIAGNOSTIC"),
         DeviceInfo=DeviceInfo,
+        # The real function reports the entities that currently publish a state,
+        # keyed by entity_id. The stub reports none, so the "identifier is still
+        # live" guard never blocks the tests unless one installs a mapping.
+        entity_sources=lambda hass: dict(hass.data.get("entity_sources", {})),
     )
 
     restore_state_module = _module("homeassistant.helpers.restore_state")
@@ -1206,6 +1262,13 @@ def _install_homeassistant_stubs() -> None:
     class ConfigEntryState:
         LOADED = _EnumLike("LOADED")
         SETUP_ERROR = _EnumLike("SETUP_ERROR")
+        NOT_LOADED = _EnumLike("NOT_LOADED")
+        SETUP_RETRY = _EnumLike("SETUP_RETRY")
+        #: The state the core integration is in while it sets itself up, which is
+        #: exactly when its own switch may be about to publish the historical
+        #: identifier: the plugin must wait rather than take a stale row over.
+        SETUP_IN_PROGRESS = _EnumLike("SETUP_IN_PROGRESS")
+        UNLOAD_IN_PROGRESS = _EnumLike("UNLOAD_IN_PROGRESS")
 
     config_entries_module.ConfigEntryState = ConfigEntryState
 
@@ -1543,13 +1606,12 @@ def add_dedicated_entry(hass: Any, make_entry: Any) -> Any:
         vtherm_uid: str = "vtherm-uid-1",
         values: dict[str, Any] | None = None,
     ) -> Any:
-        data = config_store.build_entry_data(
-            {**DEFAULT_OPTIONS, **(values or {})}, vtherm_uid
-        )
-        entry = make_entry(
-            unique_id=f"{config_store.DEDICATED_UNIQUE_ID_PREFIX}{vtherm_uid}",
-            data=data,
-        )
+        # Built by the production factory, so the fixture cannot drift from the
+        # entry the config flow creates: the thermostat lives under its config
+        # entry id, which is the identity the reconcile path is keyed by.
+        entry = config_store.build_dedicated_entry(hass, vtherm_uid, "Thermostat")
+        if values:
+            entry.data.update(config_store.build_entry_data(values, vtherm_uid))
         return hass.config_entries.async_add(entry)
 
     return _add
@@ -1683,7 +1745,8 @@ def register_thermostat_entry(hass: Any) -> Any:
 def add_switch_callback(hass: Any, add_global_entry: Any) -> Any:
     """Publish the switch platform callback, as a platform setup would.
 
-    The switch is hosted by the global entry, and its creation is driven by the
+    The switch is hosted by whichever applicable entry is loaded — its dedicated
+    entry first, the global one otherwise — and its creation is driven by the
     thermostat lifecycle. A test that exercises that lifecycle must therefore make
     the platform callback available first, exactly like a real setup does.
     """

@@ -1,6 +1,6 @@
 """The follow switch of every eligible thermostat.
 
-One switch per thermostat, created at install time and attached to the thermostat
+One switch per configured thermostat, attached to the thermostat
 device. It is the **gate** of the policy: it decides whether the policy acts on a
 thermostat, and it never carries a setting. Turning it off stops the policy and
 discards a pending decision; it does not touch the stored configuration, so turning
@@ -26,7 +26,6 @@ from vtherm_api.log_collector import get_vtherm_logger
 from .const import PLATFORM_SWITCH
 from .entity import FollowDeviceChangesEntity
 from .registry import (
-    ensure_all_entities,
     get_manager,
     register_callback,
     unregister_callback,
@@ -47,18 +46,11 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Register the switch platform of the global entry.
-
-    The switch is hosted by the global entry, but it is created per thermostat and
-    the set of thermostats changes while the integration runs. The platform
-    therefore publishes the callback it was given, so the reconciliation can add a
-    switch later without a reload, and creates the missing ones immediately.
-    """
+    """Publish the platform callback for the per-thermostat reconciliation."""
     register_callback(hass, PLATFORM_SWITCH, entry.entry_id, async_add_entities)
     entry.async_on_unload(
         lambda: unregister_callback(hass, PLATFORM_SWITCH, entry.entry_id)
     )
-    ensure_all_entities(hass)
 
 
 class FollowDeviceChangesSwitch(FollowDeviceChangesEntity, SwitchEntity):

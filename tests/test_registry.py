@@ -73,10 +73,13 @@ async def test_a_thermostat_over_a_climate_is_eligible(
     """The only supported type is a thermostat over underlying climates."""
     from custom_components.vtherm_follow_device_changes import registry
 
-    register_thermostat_entry("vtherm-uid-1", "thermostat_over_climate")
+    entry = register_thermostat_entry("vtherm-uid-1", "thermostat_over_climate")
 
     assert registry.is_eligible(hass, "vtherm-uid-1") is True
-    assert registry.eligible_thermostats(hass) == ["vtherm-uid-1"]
+    # The eligible set is keyed by config entry id: that is the unique id the
+    # core gives its climate entity, and therefore the reference the plugin is
+    # handed by ``vtherm_api`` at runtime.
+    assert registry.eligible_thermostats(hass) == [entry.entry_id]
 
 
 async def test_valve_regulation_does_not_exclude_a_thermostat(
@@ -139,12 +142,12 @@ async def test_a_thermostat_added_later_becomes_eligible(
     """
     from custom_components.vtherm_follow_device_changes import registry
 
-    register_thermostat_entry("vtherm-uid-1", "thermostat_over_climate")
-    assert registry.eligible_thermostats(hass) == ["vtherm-uid-1"]
+    first = register_thermostat_entry("vtherm-uid-1", "thermostat_over_climate")
+    assert registry.eligible_thermostats(hass) == [first.entry_id]
 
-    register_thermostat_entry("vtherm-uid-2", "thermostat_over_climate")
+    second = register_thermostat_entry("vtherm-uid-2", "thermostat_over_climate")
 
-    assert registry.eligible_thermostats(hass) == ["vtherm-uid-1", "vtherm-uid-2"]
+    assert registry.eligible_thermostats(hass) == [first.entry_id, second.entry_id]
 
 
 async def test_a_deleted_thermostat_stops_being_eligible(
@@ -154,11 +157,11 @@ async def test_a_deleted_thermostat_stops_being_eligible(
     from custom_components.vtherm_follow_device_changes import registry
 
     first = register_thermostat_entry("vtherm-uid-1", "thermostat_over_climate")
-    register_thermostat_entry("vtherm-uid-2", "thermostat_over_climate")
+    second = register_thermostat_entry("vtherm-uid-2", "thermostat_over_climate")
 
     hass.config_entries.async_remove(first.entry_id)
 
-    assert registry.eligible_thermostats(hass) == ["vtherm-uid-2"]
+    assert registry.eligible_thermostats(hass) == [second.entry_id]
 
 
 async def test_a_thermostat_reconfigured_to_an_unsupported_type_is_dropped(
@@ -168,7 +171,7 @@ async def test_a_thermostat_reconfigured_to_an_unsupported_type_is_dropped(
     from custom_components.vtherm_follow_device_changes import registry
 
     entry = register_thermostat_entry("vtherm-uid-1", "thermostat_over_climate")
-    assert registry.eligible_thermostats(hass) == ["vtherm-uid-1"]
+    assert registry.eligible_thermostats(hass) == [entry.entry_id]
 
     entry.data = {"thermostat_type": "thermostat_over_switch"}
 
@@ -197,7 +200,7 @@ async def test_the_historical_identifier_is_adopted(
     """
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
     device_id = _device_id(hass, "vtherm-uid-1")
     entry_registry = er.async_get(hass)
@@ -206,7 +209,7 @@ async def test_the_historical_identifier_is_adopted(
     )
     entry_registry.entities.pop("switch.unused")
     # The core switch is gone but remembered, which is the common case.
-    historical = _historical_entry("switch.living_room", device_id)
+    historical = _historical_entry(hass, "switch.living_room", thermostat)
     entry_registry.deleted_entities[historical.entity_id] = historical
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -227,7 +230,7 @@ async def test_a_renamed_identifier_is_preserved(
     """
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -253,7 +256,7 @@ async def test_the_adoption_flag_makes_the_path_idempotent(
     """A second run changes nothing and does not create a duplicate."""
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -290,10 +293,10 @@ async def test_an_identifier_suffixed_by_the_platform_is_never_accepted(
     """
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
     device_id = _device_id(hass, "vtherm-uid-1")
-    historical = _historical_entry("switch.living_room", device_id)
+    historical = _historical_entry(hass, "switch.living_room", thermostat)
     er.async_get(hass).deleted_entities[historical.entity_id] = historical
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -316,10 +319,10 @@ async def test_a_still_owned_identifier_defers_instead_of_suffixing(
     """No entity is created while the previous implementation holds the id."""
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
     device_id = _device_id(hass, "vtherm-uid-1")
-    live = _live_core_switch("switch.living_room", device_id)
+    live = _live_core_switch(hass, "switch.living_room", thermostat)
     er.async_get(hass).entities[live.entity_id] = live
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -343,10 +346,10 @@ async def test_the_retry_creates_the_switch_once_the_identifier_is_free(
     """
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
     device_id = _device_id(hass, "vtherm-uid-1")
-    live = _live_core_switch("switch.living_room", device_id)
+    live = _live_core_switch(hass, "switch.living_room", thermostat)
     entry_registry = er.async_get(hass)
     entry_registry.entities[live.entity_id] = live
 
@@ -377,10 +380,10 @@ async def test_a_deferral_is_not_scheduled_twice(
     """
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
     device_id = _device_id(hass, "vtherm-uid-1")
-    live = _live_core_switch("switch.living_room", device_id)
+    live = _live_core_switch(hass, "switch.living_room", thermostat)
     er.async_get(hass).entities[live.entity_id] = live
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -407,10 +410,10 @@ async def test_retries_stop_at_the_bound(
         ADOPTION_RETRY_MAX_ATTEMPTS,
     )
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
     device_id = _device_id(hass, "vtherm-uid-1")
-    live = _live_core_switch("switch.living_room", device_id)
+    live = _live_core_switch(hass, "switch.living_room", thermostat)
     er.async_get(hass).entities[live.entity_id] = live
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -431,10 +434,10 @@ async def test_a_successful_adoption_cancels_the_retry(
     """A retry that became useless must not fire later and create a duplicate."""
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
     device_id = _device_id(hass, "vtherm-uid-1")
-    live = _live_core_switch("switch.living_room", device_id)
+    live = _live_core_switch(hass, "switch.living_room", thermostat)
     entry_registry = er.async_get(hass)
     entry_registry.entities[live.entity_id] = live
 
@@ -457,10 +460,10 @@ async def test_an_unload_cancels_the_pending_retries(
     """No retry may recreate an entity after the integration was unloaded."""
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
     device_id = _device_id(hass, "vtherm-uid-1")
-    live = _live_core_switch("switch.living_room", device_id)
+    live = _live_core_switch(hass, "switch.living_room", thermostat)
     entry_registry = er.async_get(hass)
     entry_registry.entities[live.entity_id] = live
 
@@ -488,10 +491,10 @@ async def test_an_unrelated_owner_is_a_conflict(
     from homeassistant.exceptions import ConfigEntryError
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
     device_id = _device_id(hass, "vtherm-uid-1")
-    historical = _historical_entry("switch.living_room", device_id)
+    historical = _historical_entry(hass, "switch.living_room", thermostat)
     entry_registry = er.async_get(hass)
     entry_registry.deleted_entities[historical.entity_id] = historical
     # The identifier was re-taken by an unrelated integration.
@@ -517,12 +520,12 @@ async def test_a_conflict_leaves_the_other_entities_untouched(
     from homeassistant.exceptions import ConfigEntryError
     from homeassistant.helpers import entity_registry as er
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     register_thermostat_entry("vtherm-uid-2")
     add_switch_callback()
 
     device_id_1 = _device_id(hass, "vtherm-uid-1")
-    historical = _historical_entry("switch.one", device_id_1)
+    historical = _historical_entry(hass, "switch.one", thermostat)
     entry_registry = er.async_get(hass)
     entry_registry.deleted_entities[historical.entity_id] = historical
     entry_registry.entities["switch.one"] = _unrelated_entity(
@@ -563,7 +566,12 @@ async def test_a_fresh_switch_is_off_and_attached_to_the_thermostat_device(
 
     thermostat_device = registry.thermostat_device(hass, "vtherm-uid-1")
     assert thermostat_device is not None
-    identifiers = switch.device_info["identifiers"]
+    # The switch declares ``device_entry`` rather than a ``DeviceInfo``: a
+    # ``DeviceInfo`` would make the plugin config entry the owner of a device it
+    # does not own, whereas naming the thermostat's device attaches the entity to
+    # the device the thermostat already published.
+    assert switch.device_entry is thermostat_device
+    identifiers = switch.device_entry.identifiers
     assert identifiers == set(thermostat_device.identifiers)
     assert ("versatile_thermostat", "vtherm-uid-1") in identifiers
     assert (DOMAIN, "vtherm-uid-1") not in identifiers
@@ -577,7 +585,7 @@ async def test_a_restored_switch_stays_on(
         SwitchRestoreData,
     )
 
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -599,7 +607,7 @@ async def test_the_last_state_of_the_adopted_identifier_is_restored(
     This is what makes the takeover seamless: an installation that had the core
     switch on does not have to turn the plugin's switch on again.
     """
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -624,7 +632,7 @@ async def test_a_dedicated_seed_wins_over_the_last_state(
     )
 
     add_global_entry()
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
 
     data = config_store.build_entry_data({**DEFAULT_OPTIONS}, "vtherm-uid-1")
@@ -649,7 +657,7 @@ async def test_the_switch_has_the_config_entity_category(
     hass, register_thermostat_entry, add_switch_callback
 ) -> None:
     """It is a setting of the thermostat, so it is filed as a config entity."""
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -668,7 +676,7 @@ async def test_the_switch_unique_id_is_derived_from_the_thermostat(
     Renaming the thermostat or its device must not change the identity of the
     switch, so the unique id is built from the stable thermostat unique id.
     """
-    register_thermostat_entry("vtherm-uid-1")
+    thermostat = register_thermostat_entry("vtherm-uid-1")
     add_switch_callback()
 
     from custom_components.vtherm_follow_device_changes import registry
@@ -693,25 +701,38 @@ def _device_id(hass: object, vtherm_uid: str) -> str:
     return device_id
 
 
-def _historical_entry(entity_id: str, device_id: str) -> object:
-    """Describe the core switch entry as it stays in ``deleted_entities``."""
+def _historical_entry(hass: object, entity_id: str, thermostat: object) -> object:
+    """Describe the core switch entry as Home Assistant remembers it.
+
+    A deleted registry entry no longer carries a device: Home Assistant keeps the
+    config entry that owned it instead, and that is what the plugin matches on.
+    """
     types = pytest.importorskip("types")
     return types.SimpleNamespace(
         entity_id=entity_id,
         domain="switch",
         platform=VT_DOMAIN,
-        unique_id=f"living_room{HISTORICAL_SWITCH_UNIQUE_ID_SUFFIX}",
-        config_entry_id=None,
-        device_id=device_id,
+        unique_id=f"{thermostat.unique_id}{HISTORICAL_SWITCH_UNIQUE_ID_SUFFIX}",
+        config_entry_id=thermostat.entry_id,
+        device_id=None,
         disabled_by=None,
         original_name=None,
         options={},
     )
 
 
-def _live_core_switch(entity_id: str, device_id: str) -> object:
-    """Describe the core switch entry while the previous implementation owns it."""
-    return _historical_entry(entity_id, device_id)
+def _live_core_switch(hass: object, entity_id: str, thermostat: object) -> object:
+    """Describe the core switch entry while the previous implementation owns it.
+
+    The entry is live, so it still carries its device and Home Assistant lists it
+    among the entity sources. That is what distinguishes "the core still runs this
+    entity" from "the core is gone but left its registry row behind", and it is
+    what makes the plugin wait instead of migrating a running entity.
+    """
+    entry = _historical_entry(hass, entity_id, thermostat)
+    entry.device_id = _device_id(hass, thermostat.unique_id)
+    hass.data.setdefault("entity_sources", {})[entity_id] = entry
+    return entry
 
 
 def _unrelated_entity(entity_id: str, platform: str) -> object:

@@ -38,7 +38,9 @@ The integration SHALL contribute a configuration page to the central configurati
 dashboard, under the optional-features group, so the installation-wide settings are reachable
 without opening a thermostat. That page SHALL edit the global entry of the integration and
 SHALL be distinct from the page of a thermostat: it SHALL offer no action that makes the
-values specific to one thermostat.
+values specific to one thermostat. Since the global entry is optional, the page SHALL remain
+read-only while no global entry exists, state that no installation-wide settings are
+configured, and create no entry.
 
 #### Scenario: Page offered in the central configuration
 
@@ -52,6 +54,14 @@ values specific to one thermostat.
 - **WHEN** a value is saved from the page
 - **THEN** the value is written to the global entry
 - **AND** no dedicated entry is created
+
+#### Scenario: Page read-only while no global entry exists
+
+- **GIVEN** no global entry exists
+- **WHEN** the page is displayed
+- **THEN** its fields are read-only
+- **AND** it states that no installation-wide settings are configured
+- **AND** it creates no entry, an entry being created only through the configuration flow
 
 #### Scenario: No scope action on the page
 
@@ -103,11 +113,13 @@ and a reload SHALL NOT apply an unsaved draft.
 
 The thermostat page SHALL display inherited central values read-only and offer an explicit
 action to personalize them. Dedicated values SHALL be editable on the thermostat page. The
-central page SHALL remain the only dashboard page that edits the global entry.
+central page SHALL remain the only dashboard page that edits the global entry, and SHALL be
+read-only while that entry does not exist.
 
 #### Scenario: Personalizing preserves effective values
 
-- **GIVEN** a thermostat inheriting the global entry
+- **GIVEN** a thermostat inheriting the global entry, or one with no entry at all using the
+  built-in defaults
 - **WHEN** an administrator chooses to personalize it
 - **THEN** its dedicated entry copies the currently stored effective values
 - **AND** the card becomes editable without changing either thermostat's effective values

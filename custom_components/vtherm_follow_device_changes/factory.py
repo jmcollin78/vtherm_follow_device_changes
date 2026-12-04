@@ -2,9 +2,8 @@
 
 The factory is the single entry point the core uses to decide whether a
 thermostat gets a follow policy. It applies one gate only — **eligibility** — and
-leaves the effective configuration to the manager, because the policy exists even
-when no dedicated entry does: the switch is created at install time, before any
-value is configured.
+leaves the effective configuration to the manager. The policy only follows
+changes when its thermostat has a configured switch and the switch is on.
 
 Eligibility is the thermostat type, read from the runtime entry facts: a
 thermostat over a climate. Valve regulation is **not** a reason for exclusion, and

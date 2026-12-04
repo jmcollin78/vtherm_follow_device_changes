@@ -8,17 +8,24 @@ the configuration forms and the dashboard write path.
 
 ## ADDED Requirements
 
-### Requirement: Global defaults entry created on install
+### Requirement: Global defaults entry is optional and created on demand
 
-The integration SHALL create exactly one global configuration entry automatically, the first
-time it is set up, holding installation-wide default values. The global entry SHALL be
-identified by a fixed, installation-wide unique identifier rather than by its title.
+The global configuration entry SHALL be optional. The integration SHALL NOT create it while it
+is set up: setting up the integration SHALL never create an entry, so a fresh installation
+resolves every thermostat to the built-in defaults. The global entry SHALL be created only by
+the user, through the configuration flow, and at most one SHALL exist. It SHALL be identified
+by a fixed, installation-wide unique identifier rather than by its title.
 
-#### Scenario: First installation creates the global entry
+#### Scenario: First installation creates no entry
 
 - **WHEN** the integration is set up and no entry of the integration exists
+- **THEN** no global entry is created and no dedicated entry is created
+- **AND** every thermostat resolves to the built-in defaults
+
+#### Scenario: Global entry created on demand
+
+- **WHEN** a user reaches the default settings step while no global entry exists
 - **THEN** one global entry is created with the built-in default values
-- **AND** no dedicated entry is created
 
 #### Scenario: Global entry is not duplicated
 
@@ -32,6 +39,22 @@ identified by a fixed, installation-wide unique identifier rather than by its ti
 - **WHEN** the central configuration page of the dashboard reads or writes values
 - **THEN** the values read and written are those of the global entry
 - **AND** no dedicated entry is created or touched
+
+#### Scenario: Central page when no global entry exists
+
+- **GIVEN** no global entry exists
+- **WHEN** the central configuration page of the dashboard is opened
+- **THEN** it states that no installation-wide settings are configured
+- **AND** it writes nothing and creates no entry
+
+#### Scenario: The global entry carries no master switch
+
+- **GIVEN** the global entry exists
+- **WHEN** the switches of the thermostats are inspected
+- **THEN** each thermostat has its own switch, hosted by the global entry when nothing else can
+  host it
+- **AND** the global entry provides default values only, with no switch of its own that would
+  enable or disable the whole installation at once
 
 ### Requirement: Entry point offers both branches
 
@@ -48,7 +71,7 @@ global entry exists, the entry point SHALL open the dedicated configuration dire
 
 #### Scenario: No option is offered once it cannot succeed
 
-- **GIVEN** the global entry exists, as setup creates it
+- **GIVEN** the global entry exists, created on demand by the user
 - **WHEN** the user starts the configuration flow
 - **THEN** the flow opens the configuration for one thermostat directly, without a menu
 - **AND** the default settings are never offered
@@ -91,11 +114,10 @@ thermostat's unique identifier, and SHALL reject a second entry targeting the sa
 
 ### Requirement: Target restricted to a thermostat the policy can drive
 
-A target SHALL be a thermostat over a climate only, valve regulation included; a thermostat over
-a switch and a thermostat over a valve SHALL be refused. The flow SHALL enforce the refusal,
-whatever way the target was submitted. The thermostat integration publishes a `climate` entity
-for every type, so the selector SHALL only narrow the choice to that integration's `climate`
-entities and SHALL NOT be relied on to exclude an unsupported thermostat.
+A target SHALL be a thermostat declaring `thermostat_over_climate` only, valve regulation
+included. A thermostat declaring any other type SHALL be refused. The flow SHALL enforce the
+refusal whatever way the target was submitted, because the thermostat integration publishes a
+`climate` entity for every type, so the selector cannot narrow by type.
 
 #### Scenario: Selector narrows to the thermostat integration
 
@@ -106,7 +128,8 @@ entities and SHALL NOT be relied on to exclude an unsupported thermostat.
 
 #### Scenario: Thermostat over a switch submitted as target
 
-- **GIVEN** a thermostat over a switch, which drives no underlying climate entity
+- **GIVEN** a thermostat declaring `thermostat_over_switch`, which drives no underlying climate
+  entity
 - **WHEN** it is submitted as the target
 - **THEN** the flow shows an error at the target field saying the thermostat type is not supported
 - **AND** no entry is created
@@ -126,9 +149,18 @@ entities and SHALL NOT be relied on to exclude an unsupported thermostat.
 - **WHEN** it is submitted as the target
 - **THEN** the entry is created
 
+#### Scenario: Valve regulation does not make a thermostat over a valve
+
+- **GIVEN** a thermostat declaring `thermostat_over_climate` whose regulation mode is
+  `auto_regulation_valve`
+- **WHEN** its type is read to decide whether the policy can drive it
+- **THEN** the regulation mode is not read as a thermostat type
+- **AND** the thermostat is accepted
+
 #### Scenario: Thermostat over a valve submitted as target
 
-- **GIVEN** a thermostat over a valve
+- **GIVEN** a thermostat declaring `thermostat_over_valve`, which drives no underlying climate
+  entity
 - **WHEN** it is submitted as the target
 - **THEN** the flow shows an error at the target field saying the thermostat type is not supported
 - **AND** no entry is created
@@ -153,10 +185,11 @@ be complete: a dedicated entry SHALL NOT inherit any value from the global entry
 - **THEN** every value is the built-in default
 - **AND** the resolution reports no owning entry
 
-### Requirement: Dedicated entry seeded with the global effective values
+### Requirement: Dedicated entry seeded with the effective values
 
 Creating a dedicated entry SHALL seed it with the effective values in force for that
-thermostat at that moment, so that creating an override does not change the behaviour of the
+thermostat at that moment — the global settings when a global entry exists, or the built-in
+defaults otherwise — so that creating an override does not change the behaviour of the
 thermostat before the user edits anything.
 
 #### Scenario: Seeding copies the effective values
@@ -167,11 +200,11 @@ thermostat before the user edits anything.
 - **AND** every other value holds the global effective value, or the default when the global
   entry does not exist
 
-#### Scenario: Seeding requires a global entry
+#### Scenario: Seeding works without a global entry
 
 - **WHEN** a dedicated entry is created while no global entry exists
-- **THEN** the creation is refused
-- **AND** no entry is created
+- **THEN** the creation succeeds
+- **AND** the new dedicated entry holds the built-in default values
 
 ### Requirement: Dashboard configuration commands enforce authorization and scope
 

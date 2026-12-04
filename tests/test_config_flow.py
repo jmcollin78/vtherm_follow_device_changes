@@ -78,10 +78,8 @@ def _selector_configs(schema: vol.Schema) -> dict[str, object]:
 async def test_the_entry_point_offers_both_branches(hass) -> None:
     """On a bare installation the menu offers both branches.
 
-    Without a routing step, "Add integration" could only try to create the global
-    entry, which :func:`config_store.ensure_global_entry` already created at
-    setup: the click would abort and no dedicated entry could ever be added from
-    the UI.
+    Without a routing step, "Add integration" could only offer one branch, and
+    the other entry shape could never be added from the UI.
     """
     flow = _build_flow(hass)
 
@@ -276,10 +274,10 @@ async def test_a_climate_of_another_integration_is_refused(
     assert result["errors"] == {CONF_TARGET_ENTITY: config_flow.ERROR_NOT_A_THERMOSTAT}
 
 
-async def test_a_thermostat_without_a_global_entry_is_refused(
+async def test_a_thermostat_without_a_global_entry_is_accepted(
     hass, register_thermostat_entry
 ) -> None:
-    """There is nothing to seed a dedicated entry from."""
+    """The global entry is optional: seeding falls back to the built-in defaults."""
     register_thermostat_entry()
 
     flow = _build_flow(hass)
@@ -287,7 +285,11 @@ async def test_a_thermostat_without_a_global_entry_is_refused(
         {CONF_TARGET_ENTITY: _thermostat_entity_id("vtherm-uid-1")}
     )
 
-    assert result == {"type": "abort", "reason": "global_not_configured"}
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_TARGET_VTHERM] == "vtherm-uid-1"
+    for key, default in DEFAULT_OPTIONS.items():
+        assert result["data"][key] == default
+    assert config_store.get_global_entry(hass) is None
 
 
 # ---------------------------------------------------------------------------

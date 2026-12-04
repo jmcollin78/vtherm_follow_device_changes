@@ -11,14 +11,8 @@ Two branches share one integration, both reached from ``async_step_user``:
   thermostat the policy cannot drive (a thermostat over a switch or over a
   valve) whatever way the target was submitted.
 
-The routing step is what makes the second branch reachable: the global entry is
-created automatically at setup (:func:`config_store.ensure_global_entry`), so a
-flow that could only create it would abort on every "Add integration" click and
-no dedicated entry could ever be added from the UI. While the global entry is
-missing, the step shows a menu offering both branches; once it exists the choice
-is gone and the thermostat form opens directly, so no click ever leads to an
-abort. The global step keeps its own refusal anyway, since a flow started
-before a change would otherwise slip through.
+While the optional global entry is missing, the routing step offers both
+branches. Once it exists, the thermostat form opens directly.
 
 Every form is built from :data:`const.CONFIG_FIELDS`, never from a hand-written
 list of keys, so the bounds, steps, units and order a user sees are exactly the
@@ -165,16 +159,7 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Route to the branch that can succeed.
-
-        The global entry is created by setup itself
-        (:func:`config_store.ensure_global_entry`), so by the time the user
-        clicks "Add integration" the only action usually left is adding an
-        override for one thermostat. A menu is shown only while both branches are
-        genuinely available; afterwards a menu would be, at best, a single option
-        that only costs a click, and at worst the one-click abort this step
-        exists to remove.
-        """
+        """Offer a choice only when the optional global entry can be created."""
         # A routing step: its only input is the menu's choice, which Home
         # Assistant consumes before re-entering the chosen step.
         del user_input
@@ -192,8 +177,7 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, Any]:
         """Create the global entry on first install; refuse on any later one.
 
-        The global entry holds the installation-wide defaults and is created
-        automatically, with the built-in values: the user has nothing to fill in,
+        The global entry is initialized with the built-in values,
         and turning setup into a form would let an installation start with a
         half-configured entry.
 
@@ -271,16 +255,9 @@ class FollowDeviceChangesConfigFlow(ConfigFlow, domain=DOMAIN):
         self, entity_id: str, registry_entry: Any
     ) -> dict[str, Any]:
         """Register the unique id, then create the seeded entry."""
-        try:
-            seed = config_store.make_dedicated_entry(
-                self.hass, registry_entry.unique_id, self._thermostat_name(entity_id)
-            )
-        except config_store.ConfigStoreError:
-            return self.async_abort(reason="global_not_configured")
-
-        # The unique id is set only once the seed exists: a flow that cannot be
-        # seeded must not reserve an identifier it will never use, or the real
-        # creation would later be refused as already configured.
+        seed = config_store.make_dedicated_entry(
+            self.hass, registry_entry.unique_id, self._thermostat_name(entity_id)
+        )
         await self.async_set_unique_id(seed.unique_id)
         self._abort_if_unique_id_configured()
 

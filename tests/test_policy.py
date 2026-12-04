@@ -224,13 +224,35 @@ def _observation(
     )
 
 
+class FakeSwitch:
+    """The only thing the policy reads from its switch: whether it is on."""
+
+    def __init__(self, is_on: bool = True) -> None:
+        self.is_on = is_on
+
+
+def _publish_switch(hass: Any, vtherm_uid: str, is_on: bool = True) -> FakeSwitch:
+    """Publish a live switch for a thermostat, as the switch platform would.
+
+    The policy reads its gate from the published entities rather than from a
+    cached field, so a policy without a switch is inactive by construction. A test
+    that expects it to act therefore has to publish one.
+    """
+    switch = FakeSwitch(is_on)
+    hass.data.setdefault(DOMAIN, {}).setdefault(registry.DATA_ENTITIES, {})[
+        vtherm_uid
+    ] = switch
+    return switch
+
+
 def _build_manager(
-    hass: Any, thermostat: FakeThermostat
+    hass: Any, thermostat: FakeThermostat, *, switch_on: bool = True
 ) -> tuple[FollowManager, FakeThermostat]:
-    """Create an attached policy for a thermostat, with its switch enabled."""
+    """Create an attached policy for a thermostat, with its switch published."""
     from vtherm_api import VThermAPI
 
     VThermAPI.get_vtherm_api(hass)
+    _publish_switch(hass, thermostat.unique_id, switch_on)
     manager = FollowManager(thermostat, hass)
     manager.post_init({})
     registry.register_manager(hass, thermostat.unique_id, manager)
@@ -269,7 +291,6 @@ def policy(hass: Any) -> Any:
 
         thermostat = FakeThermostat(unique_id)
         manager, _ = _build_manager(hass, thermostat)
-        manager._gate_fallback = True  # pylint: disable=protected-access
         manager._refresh_values()  # pylint: disable=protected-access
         return manager, thermostat
 
@@ -1154,6 +1175,9 @@ async def test_the_policy_never_reads_a_recalibration_flag() -> None:
 async def test_a_switch_off_takes_no_decision(policy: Any) -> None:
     """With the switch off the policy is inactive, whatever the change is."""
     manager, thermostat = policy()
+    # The gate is the switch itself, so turning the policy off is turning the
+    # published switch off; the transition is only a notification of that.
+    manager._gate_entity().is_on = False  # pylint: disable=protected-access
     await manager.async_on_enabled_changed(False)
 
     await manager.async_on_underlying_observed(_observation(new_value=21.0))
