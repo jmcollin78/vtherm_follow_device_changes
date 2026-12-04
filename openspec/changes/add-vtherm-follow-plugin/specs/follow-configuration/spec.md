@@ -8,24 +8,25 @@ the configuration forms and the dashboard write path.
 
 ## ADDED Requirements
 
-### Requirement: Global defaults entry is optional and created on demand
+### Requirement: Global defaults entry created by the configuration flow, never by setup
 
-The global configuration entry SHALL be optional. The integration SHALL NOT create it while it
-is set up: setting up the integration SHALL never create an entry, so a fresh installation
-resolves every thermostat to the built-in defaults. The global entry SHALL be created only by
-the user, through the configuration flow, and at most one SHALL exist. It SHALL be identified
-by a fixed, installation-wide unique identifier rather than by its title.
+Setting up the integration SHALL never create an entry, so an installation that has created
+nothing resolves every thermostat to the built-in defaults. When the configuration flow runs
+while no global entry exists, it SHALL create one with the built-in default values, without
+asking any question first. The global entry SHALL be optional, at most one SHALL exist, and it
+SHALL be identified by a fixed, installation-wide unique identifier rather than by its title.
 
-#### Scenario: First installation creates no entry
+#### Scenario: Setup creates no entry
 
 - **WHEN** the integration is set up and no entry of the integration exists
 - **THEN** no global entry is created and no dedicated entry is created
 - **AND** every thermostat resolves to the built-in defaults
 
-#### Scenario: Global entry created on demand
+#### Scenario: Configuration flow creates the missing global entry
 
-- **WHEN** a user reaches the default settings step while no global entry exists
+- **WHEN** a user starts the configuration flow while no global entry exists
 - **THEN** one global entry is created with the built-in default values
+- **AND** the flow creates it without offering the user any choice about it
 
 #### Scenario: Global entry is not duplicated
 
@@ -56,25 +57,37 @@ by a fixed, installation-wide unique identifier rather than by its title.
 - **AND** the global entry provides default values only, with no switch of its own that would
   enable or disable the whole installation at once
 
-### Requirement: Entry point offers both branches
+### Requirement: Entry point creates the missing global entry, then configures a thermostat
 
-The configuration flow SHALL dispatch its entry point to a branch that can succeed, and each
-branch SHALL have a step of its own. While the global entry does not exist, the entry point SHALL
-show a menu offering the global settings and the dedicated configuration as two choices. Once the
-global entry exists, the entry point SHALL open the dedicated configuration directly.
+The configuration flow SHALL have one visible entry point and SHALL NOT show a menu. With no
+global entry, the entry point SHALL create it with the built-in default values and end the flow
+there. With the global entry in place, the entry point SHALL open the dedicated configuration
+form for one thermostat directly. No path through the entry point SHALL reach a step that can
+only abort.
 
-#### Scenario: Menu shown on first add
+#### Scenario: First add creates the default settings and stops there
 
 - **WHEN** a user starts the configuration flow and no global entry exists
-- **THEN** a menu offers the default settings and a configuration for one thermostat
-- **AND** no entry is created before a choice is made
+- **THEN** one global entry is created with the built-in default values
+- **AND** the flow ends without showing a thermostat form
+- **AND** no dedicated entry is created
 
-#### Scenario: No option is offered once it cannot succeed
+#### Scenario: A second add configures a thermostat
 
-- **GIVEN** the global entry exists, created on demand by the user
-- **WHEN** the user starts the configuration flow
+- **GIVEN** the global entry was created by a previous run of the flow
+- **WHEN** the user starts the configuration flow again
 - **THEN** the flow opens the configuration for one thermostat directly, without a menu
-- **AND** the default settings are never offered
+- **AND** selecting an eligible thermostat creates one dedicated entry for it
+
+#### Scenario: No menu is ever shown
+
+- **WHEN** the configuration flow is started, with or without a global entry
+- **THEN** its entry point returns either the created global entry or the dedicated form
+- **AND** it never returns a menu
+- **AND** the two choices the old menu offered — create the default settings, configure one
+  thermostat — are never both possible at once, since an installation with no global entry has
+  no thermostat configuration to offer and an installation with one has no default settings to
+  create
 
 #### Scenario: Dedicated entry added while the global entry exists
 
@@ -83,12 +96,13 @@ global entry exists, the entry point SHALL open the dedicated configuration dire
 - **THEN** one dedicated entry is created for that thermostat
 - **AND** the global entry keeps its stored values
 
-#### Scenario: Global settings refused when they already exist
+#### Scenario: Dedicated configuration refused while no global entry exists
 
-- **GIVEN** the global entry exists
-- **WHEN** the global step is reached regardless of the entry point
-- **THEN** the flow aborts with a message saying the default settings are already configured
-- **AND** no entry is created
+- **GIVEN** no global entry exists
+- **WHEN** the dedicated configuration step is reached regardless of the entry point
+- **THEN** the flow creates no dedicated entry
+- **AND** it sends the user back to the step that creates the global entry, which is what the
+  entry point would have done
 
 ### Requirement: Dedicated override per thermostat
 
@@ -187,24 +201,26 @@ be complete: a dedicated entry SHALL NOT inherit any value from the global entry
 
 ### Requirement: Dedicated entry seeded with the effective values
 
-Creating a dedicated entry SHALL seed it with the effective values in force for that
-thermostat at that moment — the global settings when a global entry exists, or the built-in
-defaults otherwise — so that creating an override does not change the behaviour of the
-thermostat before the user edits anything.
+Creating a dedicated entry SHALL seed it with the effective values in force for that thermostat
+at that moment — the global settings — so that creating an override does not change the
+behaviour of the thermostat before the user edits anything. A dedicated entry SHALL only be
+created while a global entry exists: the central configuration is the baseline every dedicated
+entry is seeded from, so the flow creates the missing global entry before offering the
+dedicated form.
 
 #### Scenario: Seeding copies the effective values
 
 - **GIVEN** a global entry with three values differing from the defaults
 - **WHEN** a dedicated entry is created for a thermostat without one
 - **THEN** the new dedicated entry holds those three values
-- **AND** every other value holds the global effective value, or the default when the global
-  entry does not exist
+- **AND** every other value holds the global effective value
 
-#### Scenario: Seeding works without a global entry
+#### Scenario: No dedicated entry without a global entry
 
-- **WHEN** a dedicated entry is created while no global entry exists
-- **THEN** the creation succeeds
-- **AND** the new dedicated entry holds the built-in default values
+- **GIVEN** no global entry exists
+- **WHEN** a dedicated entry is requested
+- **THEN** no dedicated entry is created
+- **AND** the flow leads back to the creation of the global entry
 
 ### Requirement: Dashboard configuration commands enforce authorization and scope
 

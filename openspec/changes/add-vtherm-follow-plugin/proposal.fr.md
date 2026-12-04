@@ -41,12 +41,17 @@ plugin.
 **Nouvelle intégration** `vtherm_follow_device_changes`, un composant personnalisé Home
 Assistant publié via HACS, avec un config flow et deux formes d'entrée :
 
-- une entrée **globale**, créée automatiquement à la première installation, portant les
-  valeurs par défaut de l'installation ;
+- une entrée **globale**, créée automatiquement par le config flow lorsqu'elle manque — jamais
+  par l'installation : mettre en place l'intégration ne crée aucune entrée, donc une installation
+  qui ne configure rien utilise simplement les valeurs par défaut internes. Le flux n'a plus de
+  menu d'accueil : sur une installation vierge il crée cette entrée puis s'arrête, et à l'ajout
+  suivant il ouvre directement le formulaire thermostat ;
 - des entrées **dédiées** optionnelles, une par thermostat, qui remplacent intégralement les
-  valeurs globales pour ce thermostat (aucun héritage partiel). Le thermostat visé doit être un
-  thermostat **sur un climat** (régulation par vanne incluse) : un thermostat sur un interrupteur
-  ou sur une vanne n'est pas sélectionnable, faute d'entités `climate` sous-jacentes à piloter.
+  valeurs globales pour ce thermostat (aucun héritage partiel). Une entrée dédiée n'est créée
+  qu'une fois l'entrée globale en place, puisqu'elle en est amorcée. Le thermostat visé doit être
+  un thermostat **sur un climat** (régulation par vanne incluse) : un thermostat sur un
+  interrupteur ou sur une vanne n'est pas sélectionnable, faute d'entités `climate` sous-jacentes
+  à piloter.
 
 La résolution est `dédiée` → `globale` → valeurs par défaut internes, de sorte qu'une valeur
 effective existe toujours.

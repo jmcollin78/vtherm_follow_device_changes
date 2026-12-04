@@ -33,12 +33,15 @@ which is an installation constraint, not a code guard shipped by this plugin.
 **New integration** `vtherm_follow_device_changes`, a HACS-published Home Assistant custom
 component with a config flow and two entry shapes:
 
-- an **optional global** entry, holding installation-wide defaults, created only when a user
-  creates it from the configuration flow — setting up the integration creates no entry, so an
-  installation that configures nothing simply uses the built-in defaults;
+- an **optional global** entry, holding installation-wide defaults, created automatically by the
+  configuration flow when it is missing and never by setup — setting up the integration creates
+  no entry, so an installation that configures nothing simply uses the built-in defaults. The
+  flow has no welcome menu: on a bare installation it creates this entry and stops, and on the
+  next add it opens the thermostat form directly;
 - optional **dedicated** entries, one per thermostat, that fully replace the global values
-  for that thermostat (no partial inheritance). The thermostat has to be a thermostat **over a
-  climate** (valve regulation included): a thermostat over a switch or over a valve is not
+  for that thermostat (no partial inheritance). A dedicated entry is only created once the
+  global entry exists, since it is seeded from it. The thermostat has to be a thermostat **over
+  a climate** (valve regulation included): a thermostat over a switch or over a valve is not
   selectable, since it drives no underlying `climate` entity.
 
 Resolution is `dedicated` → `global` → built-in defaults, so an effective value always

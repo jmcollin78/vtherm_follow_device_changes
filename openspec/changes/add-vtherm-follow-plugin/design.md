@@ -251,7 +251,7 @@ off.
 
 ### 8. Two entry shapes, resolved flat
 
-`global` entry (`unique_id = DOMAIN`, created on demand by the configuration flow) and dedicated
+`global` entry (`unique_id = DOMAIN`, created by the configuration flow when missing) and dedicated
 entries (`unique_id = f"{DOMAIN}-{vtherm_uid}"`). Resolution is `dedicated` → `global` →
 defaults, with **no** per-key fallback from the global entry into a dedicated one. The
 alternative — partial inheritance — was rejected: it makes a dedicated entry's behaviour depend
@@ -264,9 +264,27 @@ report every faulty key, so the card can mark several fields in one round trip.
 
 The global entry is **optional**. Setting up the integration creates no entry: a fresh
 installation resolves every thermostat to the built-in defaults, and the global entry exists only
-once a user creates it from the configuration flow. That is what lets a user configure one
-thermostat without adopting installation-wide settings, and it is why the flow offers a menu
-while the global entry is absent and opens the thermostat branch directly afterwards.
+once the configuration flow has created it. That is what lets an installation keep the plugin's
+inert defaults until someone configures it. It no longer lets a user configure one thermostat
+without adopting installation-wide settings: the flow creates the global entry first, and a
+dedicated entry is refused while it is missing, because a dedicated entry is seeded from the
+global one and a value nothing can be compared against is not a setting.
+
+The configuration flow therefore has **no menu**. It creates the global entry when it is missing
+and opens the thermostat form otherwise. The menu it used to show asked a question with one
+answer: on a bare installation, "add the default settings" immediately ended the flow, so the
+only real choice was the thermostat branch, and offering it alongside a one-click dead end made
+the integration look like it had two entry points when it had one. The sibling VTherm plugins
+(`vtherm_pellet_stove`, `vtherm_smartpi`, `vtherm_auto_start_stop`, `vtherm_hysteresis`) all
+behave this way, which confirms it as the convention rather than a local preference.
+
+Creating the global entry and then configuring a thermostat in the same flow run was considered
+and rejected. `async_create_entry` is the flow's exit: continuing past it means creating the
+entry imperatively through `hass.config_entries.async_add(ConfigEntry(...))`, which duplicates
+what the flow manager does right after a `create_entry` result — unique-id checks, the unload
+and replacement of a conflicting entry, the usage report for a duplicate unique id, the save.
+Owning that path to save one click is a bad trade, and it would diverge from every sibling
+plugin.
 
 Because no entry is created at setup, the switch cannot be tied to one. It is **hosted** by
 whichever of the thermostat's entries is loaded and carries the platform: the dedicated entry
@@ -439,8 +457,9 @@ ui/                    TypeScript sources, vite config, vitest suites
 2. Document the transition in the README: turn the core switch **off** before turning the
    plugin's switch **on**, and expect the switch to adopt its existing identifier.
 3. Deploy and verify on a test instance: the switch adopts its identifier, keeps its restored
-   state, and drives the policy — with or without a global entry, since an installation that
-   configures only one thermostat never creates one.
+   state, and drives the policy. The configuration flow creates the global entry on the first
+   add, so the sequence to check is: first add creates it and stops, second add configures one
+   thermostat.
 4. Rollback is uninstalling the plugin: the core feature is untouched, and the adopted
    identifier returns to being an orphan the core did not own — the core switch keeps working.
 5. The core removal lands later, in the core's own release; this plugin needs no change then.
