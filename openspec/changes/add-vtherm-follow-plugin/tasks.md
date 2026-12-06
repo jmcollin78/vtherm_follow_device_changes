@@ -524,6 +524,25 @@ Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc 
 - [x] 14.5 Render and tick: show the countdown inside the budget line when the instant is stated, schedule a single timer at the next whole-minute boundary before the deadline (never a one-second poll), reschedule only when the deadline changes, and clear the timer in `disconnectedCallback` so a removed widget leaves nothing behind. Cover it in `ui/test/widget.test.ts` with fake timers: the countdown is rendered, it decreases when time advances without any new state, a past deadline renders nothing rather than a negative, an absent `restore_at` renders no countdown, and an unparseable value is treated as absent.
 - [x] 14.6 Document the countdown in `README.md` next to the budget paragraph, rebuild the bundle with prettier applied first, run `npm run build` twice, re-pin `EXPECTED_SHA256` in `tests/test_bundle.py`, and run the full Python and UI suites.
 
+## 15. Continuous integration and the release pipeline
+
+> Le dépôt n'avait aucun `.github/workflows/` : les deux pré-releases existantes ont été
+> créées à la main et ne portent **aucun artefact**, donc une installation HACS en
+> `zip_release` n'a jamais rien eu à télécharger. Les plugins frères
+> (`vtherm_pellet_stove`, `vtherm_hysteresis`, `vtherm_smartpi`,
+> `vtherm_heating_failure_detection`) partagent un trio léger `release.yml` +
+> `pytest.yml` + `hacs.yml` ; `vtherm_inhibition` y ajoute `hassfest.yml`. C'est ce
+> trio étendu, plus un job UI propre à ce dépôt, qui est repris ici.
+
+- [x] 15.1 Add `requirements_test.txt` at the root: the exact set the suite needs (`vtherm_api>=0.14.1`, `voluptuous`, `aiohttp`, `pytest`, `pytest-asyncio`, `pytest-timeout`, `pytest-xdist`), and document in the file why `pytest-homeassistant-custom-component` is deliberately absent — `tests/conftest.py` stubs Home Assistant itself. Align `pyproject.toml`'s `test` extra with it: `voluptuous` was missing, and its absence alone produced eight collection errors.
+- [x] 15.2 Add `pytest.yml`: Python 3.14, the cache keyed on `requirements_test.txt`, and the command validated locally — `-qq --timeout=9 --durations=10 -n auto -o console_output_style=count -p no:sugar tests`. Install from the requirements file and not with `pip install -e .`: the project carries no `[tool.setuptools]` section, so a flat-layout editable install fails.
+- [x] 15.3 Add `ui.yml`: `npm ci`, `npm run typecheck`, `npm test`, then a rebuild whose only purpose is freshness — `git add -A` followed by `git diff --cached --exit-code`, because a plain `git diff --exit-code` reports nothing once the working tree is already dirty. Verified in `node:22-bookworm-slim`: the rebuild reproduces the committed SHA-256 exactly, and a one-character change to a source string does make the step fail.
+- [x] 15.4 Add `hassfest.yml` and `hacs.yml`, run locally against the images the actions use: `ghcr.io/home-assistant/hassfest` accepts all 24 validators, `ghcr.io/hacs/action` passes all 10 checks.
+- [x] 15.5 Add `release.yml`: triggered by a semver tag (`"[0-9]*.[0-9]*.[0-9]*"` — the `+` form still present in three siblings matches nothing) or by `workflow_dispatch` with a tag input; rewrites the manifest version with `yq`, zips the integration folder at the archive root under the name `hacs.json` expects, and attaches it with `softprops/action-gh-release`. The exclusion list needs `"__pycache__/*"` beside `"*/__pycache__/*"`, otherwise an empty directory entry leaks into the archive. Verified on `ubuntu:24.04`: 26 files, root-level layout, 799 529 bytes.
+- [x] 15.6 Update the prose the new workflows invalidate: `README.md` ("CI does not install Node" is no longer true, plus a CI table and a release paragraph), `tests/test_bundle.py`'s docstring, and the two design/task notes of this change that recorded the absence of CI.
+
+Verification: 314 Python tests and 120 UI tests pass; the bundle hash is identical on macOS/Node 26 and in `node:22-bookworm-slim`; every workflow step that could not be run as an action was run by hand in the image the action uses.
+
 ## Workflow follow-up
 
 - Archive the change after review approval.
@@ -588,9 +607,10 @@ Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc 
   n'ayant pas encore eu lieu). **8.1 — contrôles passés** : 248 tests Python
   (244 + 4 nouveaux), 82 tests UI sur 5 fichiers, `tsc --noEmit` sans erreur,
   `black --check .` sur 24 fichiers, `prettier --check` propre. **8.1 — non
-  exécuté** : aucune CI dans le dépôt (pas de `.github/workflows/`), aucun
-  profil ruff ni mypy déclaré, et la validation manuelle sur instance de test
-  reste la tâche 8.2 (non demandée ici). **8.3** : quatre tests ajoutés, tous
+  exécuté** : aucune CI dans le dépôt à cette date (pas de `.github/workflows/`),
+  aucun profil ruff ni mypy déclaré, et la validation manuelle sur instance de
+  test reste la tâche 8.2 (non demandée ici). La CI a depuis été ajoutée, voir la
+  section 15. **8.3** : quatre tests ajoutés, tous
   éprouvés par injection de la faute (une assertion négative non prouvée n'est
   pas une vérification). `test_wiring.py` : le switch est créé avec la donnée
   du cœur totalement absente (aucune entité ni état en `_follow_underlying_temp_change`,

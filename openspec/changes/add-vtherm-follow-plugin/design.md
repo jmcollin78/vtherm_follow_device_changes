@@ -540,8 +540,10 @@ ui/                    TypeScript sources, vite config, vitest suites
 - **A `True`/`0` falsiness bug on temperatures** → every numeric comparison is written
   explicitly (`is not None`, `== 0`), never `if value:`, because a setpoint of `0` and an empty
   batch are both legitimate.
-- **The bundle must be committed** → CI does not install Node; the build is run locally, the
-  output committed under `www/`, and the build is verified reproducible before tagging.
+- **The bundle must be committed** → HACS ships the file, so a user never runs a build; the
+  build is run locally, the output committed under `www/`, and the CI job
+  (`.github/workflows/ui.yml`) rebuilds it only to prove the committed bytes still match the
+  sources, failing on a stale bundle.
 - **Hook timeouts** → the observation handler does only synchronous work and schedules; it never
   awaits the debounce, which would exceed the 10 s budget.
 

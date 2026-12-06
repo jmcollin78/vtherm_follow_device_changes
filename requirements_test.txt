@@ -1,0 +1,11 @@
+# Runtime dependencies required by the integration tests.
+# tests/conftest.py provides the Home Assistant surface and loads the real
+# vtherm_api package, so pytest-homeassistant-custom-component is deliberately
+# absent here: the suite stubs Home Assistant itself.
+vtherm_api>=0.14.1
+voluptuous
+aiohttp
+pytest
+pytest-asyncio
+pytest-timeout
+pytest-xdist

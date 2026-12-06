@@ -1,8 +1,8 @@
 """Task 7.5 — the bundle is shipped, self-contained and rebuildable.
 
-The integration serves a dashboard module that HACS installs as-is: CI does not
-install Node, and a user installing from HACS never runs a build. The bundle is
-therefore **committed**, and the test suite has to prove three things about it:
+The integration serves a dashboard module that HACS installs as-is, and a user
+installing from HACS never runs a build. The bundle is therefore **committed**,
+and the test suite has to prove three things about it:
 
 1. It is there, at the path the integration serves it from, and git tracks it —
    a bundle written by a build but never added to the repository disappears with
@@ -16,10 +16,10 @@ therefore **committed**, and the test suite has to prove three things about it:
    maintainer's machine did something else".
 
 The rebuild itself is not run here. It needs Node, which the Python suite must not
-require, and the manual check reported with this task already did it: the hash
-before and after ``npm run build`` was identical. What is asserted here is
-everything that can be read from the artefact, plus the fingerprints that make an
-accidental change visible.
+require; `.github/workflows/ui.yml` runs it and fails when the result differs from
+the committed bytes, which is what makes the fingerprint below actionable. What is
+asserted here is everything that can be read from the artefact, plus the
+fingerprints that make an accidental change visible.
 """
 
 from __future__ import annotations

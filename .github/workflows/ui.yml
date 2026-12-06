@@ -1,0 +1,62 @@
+name: Run UI Tests
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "ui/**"
+      - "custom_components/vtherm_follow_device_changes/www/**"
+      - ".github/workflows/ui.yml"
+  pull_request:
+    paths:
+      - "ui/**"
+      - "custom_components/vtherm_follow_device_changes/www/**"
+      - ".github/workflows/ui.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: ui
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run Tests
+        run: npm test
+
+      # The committed bundle is what HACS ships and what tests/test_bundle.py
+      # fingerprints. This job never replaces it: it only proves the committed
+      # file still matches its sources, the rebuild being byte-for-byte
+      # reproducible. `git add` first, so a rebuilt file that is *identical* to
+      # the committed one (a touched mtime only) does not fail the check.
+      - name: Check the committed bundle is up to date
+        working-directory: .
+        run: |
+          npm --prefix ui run build
+          git add -A custom_components/vtherm_follow_device_changes/www
+          git diff --cached --exit-code || {
+            echo "::error::the committed bundle is stale, run 'cd ui && npm run build' and commit the result"
+            exit 1
+          }

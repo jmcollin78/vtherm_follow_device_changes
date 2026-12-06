@@ -17,6 +17,10 @@ the core whose behaviour is now configurable per thermostat.
 - [Dashboard card and widget](#dashboard-card-and-widget)
 - [Accepted limitations](#accepted-limitations)
 - [Development](#development)
+  - [Python](#python)
+  - [Dashboard bundle](#dashboard-bundle)
+  - [Continuous integration](#continuous-integration)
+  - [Releases](#releases)
 
 ## What it does
 
@@ -302,8 +306,15 @@ npm run build
 
 `npm run build` writes
 `custom_components/vtherm_follow_device_changes/www/vtherm-follow-device-changes.js`.
-The output is **committed**: CI does not install Node, and a HACS installation
-needs no build step.
+The output is **committed**: a HACS installation needs no build step, and the
+release archive ships the file as it is in the repository.
+
+The build is byte-for-byte reproducible — same sources, same lockfile, same Node
+major, same output — so `tests/test_bundle.py` fingerprints it with a SHA-256. The
+CI job in `.github/workflows/ui.yml` runs `npm run typecheck`, `npm test`, then
+rebuilds the bundle and fails when the result differs from the committed one:
+forgetting to rebuild is caught there rather than by a user whose dashboard loads
+a stale card.
 
 The dashboard owns these elements and writes its props onto them with
 `Object.assign`, so an own property of the same name silently *replaces* a member
@@ -311,6 +322,36 @@ of the card. A contribution must therefore never declare anything called `hass`,
 `narrow`, `values`, `errors`, `proposeChanges`, `draft`, `thermostatId` or
 `centralValues`. `test/config-card.test.ts` injects all of them to keep that
 guard honest.
+
+### Continuous integration
+
+Five workflows live in `.github/workflows`:
+
+| Workflow | Runs on | What it checks |
+| --- | --- | --- |
+| `pytest.yml` | push on `main`, pull request | the Python suite, from `requirements_test.txt`, on Python 3.14 |
+| `ui.yml` | changes under `ui/` or the committed bundle | typecheck, UI tests, bundle freshness |
+| `hassfest.yml` | push, pull request, schedule | Home Assistant's own integration validators |
+| `hacs.yml` | push, pull request, schedule | the HACS integration requirements |
+| `release.yml` | a version tag, or manually | builds the ZIP and attaches it to the release |
+
+The Python suite is installed from `requirements_test.txt` rather than from
+`pyproject.toml`'s `test` extra, because `tests/conftest.py` stubs Home Assistant
+itself: the list is the exact one the suite needs, with no Home Assistant
+distribution behind it.
+
+### Releases
+
+`hacs.json` declares a `zip_release`, so HACS downloads an archive rather than the
+repository. `release.yml` produces it: the integration folder is zipped at the
+archive root, under the name `hacs.json` expects.
+
+A release is cut by pushing a semver tag (`git tag 0.1.4 && git push origin 0.1.4`),
+and the same workflow can be started by hand from the Actions tab with the tag to
+release. It rewrites `manifest.json`'s version from the tag inside its own
+checkout — the committed manifest keeps the last released version, which is what
+`tests/test_manifest.py` pins. A tag carrying `alpha`, `beta` or `rc` publishes a
+pre-release.
 
 ## Licence
 

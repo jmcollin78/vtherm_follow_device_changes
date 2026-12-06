@@ -13,9 +13,12 @@ dependencies = [
 test = [
     "pytest>=9.0",
     "pytest-asyncio>=1.0",
+    "pytest-timeout>=2.3",
+    "pytest-xdist>=3.6",
     # Required by vtherm_api at import time, and not provided by the test stubs
     # (it is a real third-party dependency, not a Home Assistant module).
     "aiohttp>=3.9",
+    "voluptuous>=0.15",
 ]
 
 [tool.pytest.ini_options]
