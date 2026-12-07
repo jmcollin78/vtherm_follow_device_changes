@@ -35,12 +35,17 @@ from custom_components.vtherm_follow_device_changes.const import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 README = PROJECT_ROOT / "README.md"
+CONTRIBUTING = PROJECT_ROOT / "CONTRIBUTING.md"
+IMAGES = PROJECT_ROOT / "images"
 UI_PACKAGE = PROJECT_ROOT / "ui" / "package.json"
 MANIFEST = (
     PROJECT_ROOT
     / "custom_components"
     / "vtherm_follow_device_changes"
     / "manifest.json"
+)
+BRAND_DIR = (
+    PROJECT_ROOT / "custom_components" / "vtherm_follow_device_changes" / "brand"
 )
 
 #: Separator of a Markdown table cell that is **not** inside a code span. The
@@ -266,27 +271,129 @@ def test_the_documented_bundle_is_the_committed_one() -> None:
     assert (WWW_DIR / UI_BUNDLE_NAME).is_file(), "the documented bundle is missing"
 
 
+def _contributing() -> str:
+    """Return the contributing guide, asserting it carries the commands.
+
+    The development commands moved out of the README into ``CONTRIBUTING.md``; a
+    documentation test that kept reading the README alone would pass while the
+    contributor guide was deleted.
+    """
+    assert CONTRIBUTING.is_file(), "the contributing guide is missing"
+    text = CONTRIBUTING.read_text(encoding="utf-8")
+    assert len(text) > 2000, "the contributing guide is a stub, not documentation"
+    return text
+
+
+def test_the_readme_sends_a_contributor_to_the_guide() -> None:
+    """The README links to the contributing guide it no longer inlines.
+
+    Moving the development procedure out is only useful if the reader can find it;
+    a bare ``CONTRIBUTING.md`` mention that is not a link would leave the reader
+    to guess where it is.
+    """
+    text = _readme()
+    assert "CONTRIBUTING.md" in text, "the README does not name the contributing guide"
+    assert (
+        "(CONTRIBUTING.md)" in text
+    ), "the README names the contributing guide without linking to it"
+
+
+def test_the_readme_shows_the_dashboard_screenshots() -> None:
+    """The screenshots the README embeds exist under ``images/``.
+
+    A relative image path that no longer resolves renders as a broken icon on
+    GitHub, which is what a reader sees first and judges the project by.
+    """
+    text = _readme()
+    referenced = re.findall(r"!\[[^\]]*\]\((images/[^)\s]+)\)", text)
+    assert referenced, "the README embeds no screenshot from images/"
+    assert len(referenced) == len(set(referenced)), "a screenshot is referenced twice"
+    missing = [path for path in referenced if not (PROJECT_ROOT / path).is_file()]
+    assert not missing, f"embedded images that are not on disk: {missing}"
+
+
+def test_the_header_shows_the_brand_icon() -> None:
+    """The header embeds a brand image that is really on disk.
+
+    The icon sits above the title, where a broken image is the first thing a
+    reader sees. The brand folder ships several sizes; the test only requires
+    that whatever the README points at exists.
+    """
+    text = _readme()
+    icons = re.findall(r'<img src="([^"]*brand/[^"]+)"', text)
+    assert icons, "the README header embeds no brand image"
+    missing = [path for path in icons if not (PROJECT_ROOT / path).is_file()]
+    assert not missing, f"brand images that are not on disk: {missing}"
+    assert BRAND_DIR.is_dir(), "the brand folder is missing"
+
+
+def test_the_badges_and_the_hacs_button_name_this_repository() -> None:
+    """No header URL is left pointing at the sibling plugin it was copied from.
+
+    The badges, and above all the HACS redirect, are written by copying another
+    plugin's README. A redirect still naming the copied repository offers the
+    reader — and HACS — an integration that is not this one, which fails silently
+    because the link itself works.
+    """
+    text = _readme()
+    repository = PROJECT_ROOT.name
+
+    badged = set(
+        re.findall(
+            r"img\.shields\.io/github/(?:release|commit-activity/m)"
+            r"/jmcollin78/([A-Za-z0-9_.-]+)\.svg",
+            text,
+        )
+    )
+    assert badged, "the header carries no GitHub badge"
+    assert badged == {repository}, f"badges naming another repository: {badged}"
+
+    redirects = set(
+        re.findall(
+            r"my\.home-assistant\.io/redirect/hacs_repository/\?owner=([^&\"\s]+)"
+            r"&(?:amp;)?repository=([^&\"\s]+)",
+            text,
+        )
+    )
+    assert redirects, "the README carries no HACS redirect button"
+    assert redirects == {("jmcollin78", repository)}, (
+        f"HACS redirect pointing at another repository: {redirects}"
+    )
+
+
+def test_the_readme_offers_a_way_to_support_the_project() -> None:
+    """The BuyMeACoffee badges lead to the author's page.
+
+    A support badge that leads nowhere is worse than no badge: it asks for
+    something and gives the reader no way to give it.
+    """
+    text = _readme()
+    assert "https://www.buymeacoffee.com/jmcollin78" in text, (
+        "the README offers no working support link"
+    )
+
+
 def test_the_documented_python_command_targets_this_suite() -> None:
     """The Python command runs the suite that exists.
 
     ``pytest tests`` is checked by the suite itself; the assertion here is that the
-    README still points at ``tests`` rather than at a folder that was renamed.
+    guide still points at ``tests`` rather than at a folder that was renamed.
     """
-    text = _readme()
-    assert "pytest tests" in text, "the README does not document the Python command"
+    text = _contributing()
+    assert "pytest tests" in text, "the guide does not document the Python command"
     assert (PROJECT_ROOT / "tests").is_dir(), "the documented test folder is missing"
 
 
 def test_the_documented_ui_commands_are_declared_scripts() -> None:
-    """Every ``npm run`` the README documents exists in ``ui/package.json``.
+    """Every ``npm run`` the guide documents exists in ``ui/package.json``.
 
-    A README that tells the reader to run ``npm run typecheck`` when the script
+    A guide that tells the reader to run ``npm run typecheck`` when the script
     was renamed is a dead end, and Node is not needed to detect it: the scripts
     are read from the manifest of the UI package.
     """
-    text = _readme()
+    text = _contributing()
     documented = set(re.findall(r"npm run ([a-z:]+)", text))
-    assert documented, "the README documents no npm script"
+    assert documented, "the guide documents no npm script"
 
     package = json.loads(UI_PACKAGE.read_text(encoding="utf-8"))
     scripts = set(package.get("scripts", {}))
