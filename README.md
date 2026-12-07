@@ -151,6 +151,22 @@ exactly the values that were in force.
 
 ## Settings
 
+> [!WARNING]
+> **The settings below are safeguards against control loops, not preferences.**
+> Each device this plugin follows is commanded by two mechanisms at once:
+> Versatile Thermostat, and the device's own logic. Each one reacts to what the
+> other sends, so the pair can settle into a loop of commands that neither side is
+> able to break on its own. The debounce, the ambiguity threshold, the post-off
+> window and the budget all exist to bound that loop.
+>
+> Loosening or disabling them — a debounce at its 1 s minimum,
+> `off_settle_delay_sec` at 0 so the post-off window never applies,
+> `max_induced_commands` raised to its 20 maximum — can cause an incident, or
+> leave Home Assistant itself unresponsive while it processes an endless stream of
+> commands. **Only change a setting if you have understood how it works and are
+> certain of what you are doing.** No incident on your Home Assistant or on the
+> equipment it controls can be attributed to Versatile Thermostat.
+
 Six settings, per thermostat (a *dedicated* entry) or installation-wide (the
 *global* entry). A dedicated entry **replaces** the global one entirely rather
 than overriding individual keys, so a configured thermostat is never a silent mix

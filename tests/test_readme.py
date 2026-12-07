@@ -373,6 +373,38 @@ def test_the_readme_offers_a_way_to_support_the_project() -> None:
     )
 
 
+def test_the_settings_carry_a_warning_about_the_control_loop() -> None:
+    """The settings section warns why the safeguards exist and what loosening costs.
+
+    The settings look like ordinary preferences, and the ones that matter most
+    have a loosening bound that is one keystroke away. A user who does not know
+    that a device is commanded by both Versatile Thermostat and its own logic will
+    read the bounds as arbitrary, and the first symptom of misunderstanding this is
+    a command loop rather than an error message. The warning must therefore sit in
+    the settings section, name both mechanisms, and state the disclaimer.
+    """
+    text = _readme()
+    sections = text.split("## Settings", 1)
+    assert len(sections) == 2, "the Settings section is missing"
+    settings = sections[1].split("\n## ", 1)[0]
+
+    assert "[!WARNING]" in settings, "the settings section carries no warning block"
+    lower = settings.lower()
+    assert "control loop" in lower, "the warning does not name the control loop"
+    assert "two mechanisms" in lower, (
+        "the warning does not say the device is commanded twice"
+    )
+    assert "versatile thermostat" in lower, (
+        "the warning does not name the core the device answers to as well"
+    )
+    assert "unresponsive" in lower, (
+        "the warning does not say Home Assistant itself can stop responding"
+    )
+    assert "can be attributed to versatile thermostat" in lower, (
+        "the warning carries no disclaimer for what loosening a setting causes"
+    )
+
+
 def test_the_documented_python_command_targets_this_suite() -> None:
     """The Python command runs the suite that exists.
 
