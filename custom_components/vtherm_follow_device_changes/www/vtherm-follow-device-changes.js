@@ -1337,10 +1337,16 @@ const je = class je extends Q {
   }
 };
 E = new WeakMap(), je.styles = Ie`
+        /* The dashboard draws the card around a widget: this element only adds
+           the padding of that card, so that the content of the widget sits at the
+           same distance from the border as the content of a native one. */
         :host {
             display: block;
+            box-sizing: border-box;
+            padding: 16px;
             min-width: 0;
             overflow-x: auto;
+            color: var(--primary-text-color);
         }
         .title {
             margin: 0 0 8px;

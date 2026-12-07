@@ -13,6 +13,7 @@ import { createFakeHost } from "@vtherm/dashboard-sdk/testing";
 import type { PlacedEntry, ThermostatVisibilityContext } from "@vtherm/dashboard-sdk";
 
 import { en, fr } from "../src/translations.js";
+import { styleTextOf } from "./helpers.js";
 import { BUDGET_ATTRIBUTE, PLUGIN_ID, TRACE_ATTRIBUTE } from "../src/keys.js";
 import "../src/widget.js";
 
@@ -427,5 +428,18 @@ describe("the contribution", () => {
             { readonly component?: string } | undefined;
         expect(placed?.id).toBe("vtherm_follow_device_changes.widget");
         expect(contribution?.component).toBe("vtherm-follow-device-changes-widget");
+    });
+});
+
+describe("the card of the dashboard", () => {
+    it("adds the padding of the card it is drawn in", async () => {
+        const element = await renderWidget({ [TRACE_ATTRIBUTE]: [] });
+        // The dashboard wraps a plugin widget in a card that carries the border but
+        // no padding: a native widget pads itself, so this one has to as well or
+        // its title sits against the border.
+        const host = styleTextOf(element).match(/:host\s*\{([^}]*)\}/s)?.[1] ?? "";
+        expect(host).toMatch(/padding:\s*16px/);
+        expect(host).toMatch(/box-sizing:\s*border-box/);
+        expect(element.shadowRoot?.querySelector("ha-card")).toBeNull();
     });
 });

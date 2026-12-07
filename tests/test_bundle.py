@@ -63,9 +63,10 @@ _SOURCE_MAP = re.compile(r"//[#@]\s*sourceMappingURL=(\S+)")
 
 #: SHA-256 of the committed bundle. ``npm run build`` twice on the same sources
 #: produced this same digest, which is what makes it a fingerprint rather than a
-#: snapshot of one machine's output. Re-pinned by task 14.6: the countdown adds a
-#: timer and a formatter to the widget, so the module itself changed.
-EXPECTED_SHA256 = "212bc29c39c7540bcc172cb492822fec30efda9511f4b2a654d65cd5c7ffc300"
+#: snapshot of one machine's output. Re-pinned once more: the widget now pads
+#: itself like the cards of the dashboard's native widgets, so the CSS in the
+#: module changed and the digest with it.
+EXPECTED_SHA256 = "34d0b5af705fd293d3f75fbad02b056b802aa04257809a60fa005cf27e9a2ac0"
 
 
 def _bundle_text() -> str:
