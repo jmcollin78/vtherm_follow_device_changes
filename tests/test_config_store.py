@@ -304,6 +304,41 @@ def test_int_is_not_accepted_as_a_boolean() -> None:
     }
 
 
+def test_a_whole_number_is_accepted_whatever_type_carries_it() -> None:
+    """A declared ``KIND_INTEGER`` accepts ``5`` and ``5.0`` alike.
+
+    The options and reconfigure forms build their schema with a
+    ``NumberSelector``, which Home Assistant coerces to ``float`` before the step
+    handler runs, while the dashboard write path keeps the JSON ``int``. Both are
+    the same whole number the user typed, so both must be accepted.
+    """
+    assert config_store.validate_values({CONF_CANDIDATE_DELAY_SEC: 5}) == {}
+    assert config_store.validate_values({CONF_CANDIDATE_DELAY_SEC: 5.0}) == {}
+
+
+def test_a_fractional_value_is_refused() -> None:
+    """Integration is required: the declared kind is a count, not a measure.
+
+    Rounding here would change what the user asked for, so the value is refused
+    rather than silently truncated.
+    """
+    assert config_store.validate_values({CONF_CANDIDATE_DELAY_SEC: 5.5}) == {
+        CONF_CANDIDATE_DELAY_SEC: ERR_INVALID_TYPE
+    }
+
+
+def test_nan_and_infinity_are_refused() -> None:
+    """Neither is a whole number, and neither is inside any declared bound.
+
+    ``float.is_integer()`` is ``False`` for both, so the type rule refuses them
+    before the bound check has to.
+    """
+    for value in (float("nan"), float("inf"), float("-inf")):
+        assert config_store.validate_values({CONF_CANDIDATE_DELAY_SEC: value}) == {
+            CONF_CANDIDATE_DELAY_SEC: ERR_INVALID_TYPE
+        }, f"{value!r} must not be accepted as a whole number"
+
+
 def test_a_valid_batch_reports_nothing() -> None:
     """The accepted path is silent."""
     assert (
@@ -318,6 +353,71 @@ def test_a_valid_batch_reports_nothing() -> None:
         )
         == {}
     )
+
+
+# ---------------------------------------------------------------------------
+# Normalisation — what an accepted batch is stored as
+# ---------------------------------------------------------------------------
+
+
+def test_a_decimal_whole_number_is_narrowed_to_int() -> None:
+    """``5.0`` is stored as ``5``, so the stored shape never depends on the path."""
+    normalised = config_store.normalise_values({CONF_CANDIDATE_DELAY_SEC: 5.0})
+
+    assert normalised == {CONF_CANDIDATE_DELAY_SEC: 5}
+    assert type(normalised[CONF_CANDIDATE_DELAY_SEC]) is int, "not a bool, not float"
+
+
+def test_an_int_is_left_unchanged() -> None:
+    """Normalisation is idempotent: a batch already narrowed is not touched."""
+    assert config_store.normalise_values({CONF_CANDIDATE_DELAY_SEC: 5}) == {
+        CONF_CANDIDATE_DELAY_SEC: 5
+    }
+
+
+def test_normalisation_passes_booleans_and_unknown_keys_through() -> None:
+    """Only numeric fields are narrowed; the rest is the caller's business.
+
+    ``True`` must not become ``1``: the declaration says the field is a boolean,
+    and a boolean is not a number.
+    """
+    normalised = config_store.normalise_values(
+        {
+            CONF_RESTART_CANDIDATE_ON_DUPLICATE: True,
+            "not_a_setting": 5.0,
+        }
+    )
+
+    assert normalised[CONF_RESTART_CANDIDATE_ON_DUPLICATE] is True
+    assert normalised["not_a_setting"] == 5.0
+
+
+def test_normalisation_is_total_over_validated_input() -> None:
+    """Every batch ``validate_values`` accepts narrows to ``int`` on every integer key.
+
+    This is the invariant that makes the fix durable: ``normalise_values`` can
+    never refuse, so it cannot drift into a second validator, and no future field
+    can bypass the rule without failing here.
+    """
+    candidates = [
+        DEFAULT_OPTIONS,
+        {field.key: field.min for field in CONFIG_FIELDS if field.numeric},
+        {field.key: field.max for field in CONFIG_FIELDS if field.numeric},
+        {
+            field.key: float(field.min)
+            for field in CONFIG_FIELDS
+            if field.kind == KIND_INTEGER
+        },
+    ]
+
+    for batch in candidates:
+        assert config_store.validate_values(batch) == {}, f"batch not accepted: {batch}"
+        normalised = config_store.normalise_values(batch)
+        for field in CONFIG_FIELDS:
+            if field.kind != KIND_INTEGER or field.key not in normalised:
+                continue
+            value = normalised[field.key]
+            assert type(value) is int, f"{field.key} was stored as {type(value)}"
 
 
 # ---------------------------------------------------------------------------
@@ -377,6 +477,16 @@ def test_a_stray_key_is_not_carried_into_a_new_entry() -> None:
     assert "legacy_key" not in data
 
 
+def test_a_seeded_entry_narrows_a_decimal_source() -> None:
+    """A seeded entry holds a whole number even when the source carries a decimal."""
+    data = config_store.build_entry_data(
+        {CONF_CANDIDATE_DELAY_SEC: 7.0}, "vtherm-uid-1"
+    )
+
+    assert data[CONF_CANDIDATE_DELAY_SEC] == 7
+    assert type(data[CONF_CANDIDATE_DELAY_SEC]) is int
+
+
 # ---------------------------------------------------------------------------
 # Task 2.5 — data wins over the obsolete options
 # ---------------------------------------------------------------------------
@@ -427,3 +537,23 @@ def test_an_accepted_write_lands_in_data_and_clears_options(hass, make_entry) ->
 
     assert entry.data[CONF_CANDIDATE_DELAY_SEC] == 3
     assert entry.options == {}
+
+
+def test_an_accepted_decimal_write_is_stored_as_a_whole_number(hass, make_entry) -> None:
+    """``apply_values`` stores ``5`` when handed ``5.0``.
+
+    This is the write the options and reconfigure forms perform, because Home
+    Assistant coerces their ``NumberSelector`` to ``float`` before the step
+    handler runs. The refusal the issue reports is gone, and what is stored is
+    still the whole number the user typed.
+    """
+    entry = make_entry(
+        unique_id=config_store.GLOBAL_ENTRY_UNIQUE_ID,
+        data=config_store.build_entry_data(DEFAULT_OPTIONS),
+    )
+    hass.config_entries.async_add(entry)
+
+    config_store.apply_values(hass, entry, {CONF_CANDIDATE_DELAY_SEC: 5.0})
+
+    assert entry.data[CONF_CANDIDATE_DELAY_SEC] == 5
+    assert type(entry.data[CONF_CANDIDATE_DELAY_SEC]) is int

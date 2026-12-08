@@ -68,6 +68,16 @@
           "restart_candidate_on_duplicate": "When a report repeats the pending one, wait the debounce again from now. Off keeps the first deadline."
         }
       }
+    },
+    "error": {
+      "not_a_thermostat": "The selected entity is not a thermostat of the Versatile Thermostat integration.",
+      "unsupported_thermostat_type": "This thermostat is of type {thermostat_type}. Only a thermostat over a climate is supported, valve regulation included.",
+      "invalid_entity": "The selected thermostat no longer exists.",
+      "entity_id_conflict": "The identifier {entity_id} is already used by another entity, which this integration does not own. Free it or rename it, then reload.",
+      "unknown_field": "This setting is not part of the declared follow settings and was refused.",
+      "invalid_type": "This value has the wrong type for the setting.",
+      "out_of_range": "This value is outside the bounds declared for the setting.",
+      "invalid_values": "The submitted settings were refused as a whole; nothing was written."
     }
   },
   "entity": {

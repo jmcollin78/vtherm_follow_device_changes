@@ -101,7 +101,7 @@ def test_manifest_required_fields() -> None:
     assert manifest["domain"] == "vtherm_follow_device_changes"
     assert manifest["name"] == "VTherm Follow Device Changes"
     assert manifest["codeowners"] == ["@jmcollin78"]
-    assert manifest["version"] == "0.1.3"
+    assert manifest["version"] == "0.1.4"
     assert manifest["config_flow"] is True
     assert manifest["integration_type"] == "service"
     assert manifest["iot_class"] == "calculated"
@@ -267,12 +267,30 @@ def test_translation_covers_every_validation_error() -> None:
 
     Home Assistant renders a missing error key as the raw code, so a user would
     read ``out_of_range`` instead of being told the value is out of bounds.
+
+    Both dialogs are walked: an options-flow refusal is shown from
+    ``options.error`` and a reconfigure refusal from ``config.error``. A
+    catalogue that translates only one of them leaves the other dialog showing
+    raw codes, which is the bug this test exists to prevent.
     """
     for path in (EN_PATH, FR_PATH):
         catalogue = _load_json(path)
-        declared = catalogue["config"]["error"]
-        for code in VALIDATION_ERRORS:
-            assert code in declared, f"{path.name}:config.error.{code}"
+        for branch, block in (("config", catalogue["config"]), ("options", catalogue["options"])):
+            for code in VALIDATION_ERRORS:
+                assert code in block.get("error", {}), f"{path.name}:{branch}.error.{code}"
+
+
+def test_the_two_error_catalogues_agree() -> None:
+    """``config.error`` and ``options.error`` hold the same sentences.
+
+    The same refusal is reported by the reconfigure dialog and the options
+    dialog, so the two blocks are read from one another in practice. Keeping
+    them identical means one wording for one condition, and makes a stale
+    duplicate visible here rather than in a dialog.
+    """
+    for path in (EN_PATH, FR_PATH):
+        catalogue = _load_json(path)
+        assert catalogue["options"]["error"] == catalogue["config"]["error"], path.name
 
 
 def test_translation_covers_every_abort_reason() -> None:
