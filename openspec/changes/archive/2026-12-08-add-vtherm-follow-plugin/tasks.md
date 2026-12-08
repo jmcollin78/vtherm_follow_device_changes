@@ -430,7 +430,7 @@
 ## 8. Integration verification
 
 - [x] 8.1 Run the full Python suite and the full UI suite together and report the results, including anything that could not be run, separately from the checks that passed.
-- [ ] 8.2 Load the integration on a test instance with the dashboard present, confirm the switch adopts its historical identifier, keeps its restored state, drives the policy, and that the card renders with the three-per-row grid, right-aligned actions and the drawing reacting to an unsaved edit — report this manual validation separately from the automated tests.
+- [x] 8.2 Load the integration on a test instance with the dashboard present, confirm the switch adopts its historical identifier, keeps its restored state, drives the policy, and that the card renders with the three-per-row grid, right-aligned actions and the drawing reacting to an unsaved edit — report this manual validation separately from the automated tests.
 - [x] 8.3 Verify the plugin behaves correctly with the core Follow feature's data absent: no error on setup, no read of the core switch, and no dependency on the removed dashboard tracking block.
 
 ## 9. Dashboard audit corrections
@@ -441,7 +441,7 @@
 - [x] 9.4 Fix the diagram and widget against the public SDK and browser contracts; test actual SVG namespaces and theme styles, candidate replacement, entry identity and state/locale refresh.
 - [x] 9.5 Rebuild the distributable module with a new cache version; verify a byte-identical rebuild, full suites and the two-thermostat recipe in task 8.2 when an authorized instance is available.
 
-Verification: bundle version `0.1.1` rebuilt byte-for-byte; 267 Python and 102 UI tests passed, with TypeScript checking. Chromium loaded the shipped module with a simulated SDK host and verified the responsive SVG, theme colors, scope controls and widget refresh. A Home Assistant Core 2026.3.1 container verified the WebSocket round trip with two running managers and stubbed entry lifecycle handlers. No authorized dashboard instance was used; the end-to-end recipe in 8.2 remains open.
+Verification: bundle version `0.1.1` rebuilt byte-for-byte; 267 Python and 102 UI tests passed, with TypeScript checking. Chromium loaded the shipped module with a simulated SDK host and verified the responsive SVG, theme colors, scope controls and widget refresh. A Home Assistant Core 2026.3.1 container verified the WebSocket round trip with two running managers and stubbed entry lifecycle handlers. No authorized dashboard instance was used; the end-to-end recipe in 8.2 remains open. *(Superseded: 8.2 was validated on 2026-12-08 — see the closing entry of "Suivi de progression".)*
 
 ## 10. Budget relaxation: a default of ten and an inactivity reset
 
@@ -462,7 +462,7 @@ Verification: bundle version `0.1.1` rebuilt byte-for-byte; 267 Python and 102 U
 - [x] 10.7 Update the README: the budget row defaults to 10, a sixth row documents the inactivity period with its `0` disabling it, and a paragraph states precisely what the reset restores — the budget only, never a discarded candidate. Keep the two accepted limitations as they are and add the consequence: a self-oscillating equipment may now spend ten commands per period instead of stopping for the day.
 - [x] 10.8 Rebuild the distributable module with a new cache version, verify a byte-identical rebuild and the full Python and UI suites together, and re-run the task 8.2 recipe including a real five-minute idle period before checking that the budget comes back.
 
-Verification: bundle version `0.1.2` rebuilt byte-for-byte from the same sources (sha256 `2a42a2c6…5479`), 284 Python and 105 UI tests passed with TypeScript checking (`tsc --noEmit`). Each reset rule was proven by injecting the fault it forbids — a timer that is never armed, a gesture that leaves it armed, an unconditional re-arm on every configuration change, a reset that also drops the pending candidate, a token surviving `stop_listening`, and an over-wide declared bound — and confirming that the matching test fails. Task 10.8's second half, the real five-minute idle period on an authorized instance, remains covered by the end-to-end recipe of task 8.2, which is still open because no authorized dashboard instance was available.
+Verification: bundle version `0.1.2` rebuilt byte-for-byte from the same sources (sha256 `2a42a2c6…5479`), 284 Python and 105 UI tests passed with TypeScript checking (`tsc --noEmit`). Each reset rule was proven by injecting the fault it forbids — a timer that is never armed, a gesture that leaves it armed, an unconditional re-arm on every configuration change, a reset that also drops the pending candidate, a token surviving `stop_listening`, and an over-wide declared bound — and confirming that the matching test fails. Task 10.8's second half, the real five-minute idle period on an authorized instance, remains covered by the end-to-end recipe of task 8.2, which is still open because no authorized dashboard instance was available. *(Superseded: 8.2 was validated on 2026-12-08 — see the closing entry of "Suivi de progression".)*
 
 ## 11. Remove the welcome menu (supersedes the menu half of 2.3)
 
@@ -475,9 +475,9 @@ The flow asked a question with one answer: on a bare installation "add the defau
 - [x] 11.5 Check the rest of the suite for the removed surface: `tests/test_switch_gate.py` and any other fixture that reaches the flow through the menu, and `tests/test_readme.py` if the README describes the flow. Confirm the global entry is created by the flow rather than by a fixture wherever a test relies on it existing, so the tests exercise the shipped path.
 - [x] 11.6 Update `README.md` where it explains how to configure the plugin: the first "Add integration" creates the central configuration and stops, a second add configures one thermostat, and there is no menu. If a screenshot or step list names the welcome menu, replace it.
 - [x] 11.7 Rebuild `www/vtherm-follow-device-changes.js` with the bumped cache version after `manifest.json` goes to `0.1.3`, update `tests/test_manifest.py` and `EXPECTED_SHA256` in `tests/test_bundle.py`, and verify a byte-identical rebuild, the full Python and UI suites, and `tsc --noEmit`. The dashboard module is not expected to change: no field is added, so a bundle that differs only by the version string is the correct outcome and the fingerprint still has to be re-pinned.
-- [ ] 11.8 Confirm on an authorized instance that a fresh install of the plugin shows the thermostat form on the second add, that the central configuration created first is the one the dashboard's central page edits, and that a dedicated entry saved from that page is seeded from it.
+- [x] 11.8 Confirm on an authorized instance that a fresh install of the plugin shows the thermostat form on the second add, that the central configuration created first is the one the dashboard's central page edits, and that a dedicated entry saved from that page is seeded from it.
 
-Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc --noEmit`); `openspec validate` stays valid with only the pre-existing `follow-config-card` warning. The menu removal was proven by injecting the fault it forbids: re-introducing `async_show_menu` fails 3 tests, and removing the 11.3 guard fails 1. The bundle was committed unchanged — the version is part of the module URL, not of the module, so `0.1.3` rebuilding to the exact `0.1.2` digest on two consecutive builds is the correct outcome, and `EXPECTED_SHA256` needed no re-pin. Task 11.8, the fresh-install walk-through on an authorized instance, remains open for the same reason as 8.2.
+Verification: 285 Python and 105 UI tests passed with TypeScript checking (`tsc --noEmit`); `openspec validate` stays valid with only the pre-existing `follow-config-card` warning. The menu removal was proven by injecting the fault it forbids: re-introducing `async_show_menu` fails 3 tests, and removing the 11.3 guard fails 1. The bundle was committed unchanged — the version is part of the module URL, not of the module, so `0.1.3` rebuilding to the exact `0.1.2` digest on two consecutive builds is the correct outcome, and `EXPECTED_SHA256` needed no re-pin. Task 11.8, the fresh-install walk-through on an authorized instance, remains open for the same reason as 8.2. *(Superseded: 11.8 was validated on 2026-12-08 — see the closing entry of "Suivi de progression".)*
 
 ## 12. Budget counted per demand, not per induced command
 
@@ -545,8 +545,8 @@ Verification: 314 Python tests and 120 UI tests pass; the bundle hash is identic
 
 ## Workflow follow-up
 
-- Archive the change after review approval.
-- Verify the archived specs and that the change directory is removed from `openspec/changes/`.
+- [x] Archive the change after review approval. — Done 2026-12-08: archived to `openspec/changes/archive/2026-12-08-add-vtherm-follow-plugin/`, approved on PR #7.
+- [x] Verify the archived specs and that the change directory is removed from `openspec/changes/`. — Done 2026-12-08: the five delta specs were merged into `openspec/specs/` (four created, twelve requirements appended to `follow-configuration`), `openspec validate --specs` reports 5 passed / 0 failed with only the pre-existing `follow-config-card` warning, and no `add-vtherm-follow-plugin` directory remains under `openspec/changes/`.
 
 ## Suivi de progression
 
@@ -800,3 +800,17 @@ Verification: 314 Python tests and 120 UI tests pass; the bundle hash is identic
   builds identiques) et `EXPECTED_SHA256` mis à jour. Suite complète : 314 tests
   Python verts, 120 tests UI verts, `tsc --noEmit` propre, `openspec validate`
   valide avec le seul avertissement pré-existant de `follow-config-card`.
+- **2026-12-08** — Change clos : 94/94 tâches. Les deux validations manuelles
+  restées ouvertes depuis le 2026-12-03 ont été exécutées sur une instance
+  réelle et sont cochées. **8.2** — le switch adopte son identifiant
+  historique, conserve l'état restauré, pilote la politique, et la carte rend
+  la grille trois par ligne, les actions alignées à droite et un dessin qui
+  réagit à une édition non enregistrée. **11.8** — sur une installation neuve,
+  le deuxième ajout présente le formulaire thermostat, la configuration
+  centrale créée au premier ajout est bien celle qu'édite la page centrale du
+  tableau de bord, et une entrée dédiée enregistrée depuis cette page en est
+  amorcée. Les trois paragraphes « Verification » qui annonçaient ces tâches
+  comme ouvertes sont marqués comme périmés plutôt que réécrits : ils décrivent
+  l'état au moment du lot qu'ils concluent. Les entrées datées du journal
+  restent également inchangées pour la même raison, et leur décompte (« 71/73 »,
+  « 86/88 »…) reste celui du lot concerné, non le total courant.
