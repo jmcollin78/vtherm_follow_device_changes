@@ -997,32 +997,55 @@ def _install_homeassistant_stubs() -> None:
 
         In Home Assistant a selector is a **callable** whose ``__call__``
         validates the submitted value; that is what makes ``vol.Schema`` accept
-        it as a scalar validator. Le stub garde la même forme, sinon
-        la construction d’un schéma génère une erreur ``SchemaError: type de
-        données de schéma non pris en charge``.
+        it as a scalar validator. The stub keeps the same shape, otherwise
+        building a schema raises ``SchemaError: unsupported schema data type``.
+
+        ``__call__`` mirrors core's coercion rather than passing values through:
+        a stub that accepted anything would hide the very defect this suite
+        exists to catch, because core applies the step schema to ``user_input``
+        before the handler runs.
         """
+
+        #: Coercion applied by ``__call__``, as core's own selector applies it.
+        coerce: Any = staticmethod(lambda value: value)
 
         def __init__(self, config: Any = None) -> None:
             self.config = config
 
         def __call__(self, data: Any) -> Any:
-            """Accepter la valeur, comme un sélecteur sans contrainte le ferait."""
-            return data
+            """Coerce the value the way the real selector does."""
+            return type(self).coerce(data)
 
         def __repr__(self) -> str:
             return f"<{type(self).__name__} {self.config!r}>"
 
+    class _NumberSelector(_Selector):
+        """``NumberSelector`` stub: core coerces the submitted value to ``float``."""
+
+        coerce = staticmethod(float)
+
+    class _BooleanSelector(_Selector):
+        """``BooleanSelector`` stub: core coerces the submitted value to ``bool``."""
+
+        coerce = staticmethod(bool)
+
     def _selector_factory(config: Any = None) -> _Selector:
         return _Selector(config)
+
+    def _number_selector_factory(config: Any = None) -> _Selector:
+        return _NumberSelector(config)
+
+    def _boolean_selector_factory(config: Any = None) -> _Selector:
+        return _BooleanSelector(config)
 
     selector_module = _module(
         "homeassistant.helpers.selector",
         EntitySelector=_selector_factory,
         EntitySelectorConfig=dict,
-        NumberSelector=_selector_factory,
+        NumberSelector=_number_selector_factory,
         NumberSelectorConfig=dict,
         NumberSelectorMode=_enum("NumberSelectorMode", "BOX", "SLIDER"),
-        BooleanSelector=_selector_factory,
+        BooleanSelector=_boolean_selector_factory,
         SelectSelector=_selector_factory,
         SelectSelectorConfig=dict,
         SelectOption=dict,

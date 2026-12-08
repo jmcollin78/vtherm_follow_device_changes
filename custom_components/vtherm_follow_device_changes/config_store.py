@@ -269,6 +269,25 @@ def resolve_effective(hass: Any, vtherm_uid: str | None = None) -> EffectiveConf
 # ---------------------------------------------------------------------------
 
 
+def is_whole_number(value: Any) -> bool:
+    """Return whether ``value`` is a whole number, whatever type carries it.
+
+    The declared kind is "a count or a whole number of seconds", not "a Python
+    ``int``": the options and reconfigure forms build their schema with a
+    ``NumberSelector``, which Home Assistant coerces to ``float`` *before* the
+    step handler runs, so the same value arrives as ``5`` from the dashboard
+    write path and as ``5.0`` from a form. Both are the user's whole number.
+
+    ``bool`` is refused first, since it is a subclass of ``int``. ``NaN`` and
+    the infinities are refused by ``float.is_integer()`` itself.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and value.is_integer()
+
+
 def value_matches_field(field_kind: str, value: Any) -> bool:
     """Return True when ``value`` has the type the declared kind requires.
 
@@ -280,7 +299,7 @@ def value_matches_field(field_kind: str, value: Any) -> bool:
     if field_kind == KIND_BOOLEAN:
         return isinstance(value, bool)
     if field_kind == KIND_INTEGER:
-        return isinstance(value, int) and not isinstance(value, bool)
+        return is_whole_number(value)
     return False
 
 
@@ -318,6 +337,30 @@ def validate_values(changes: Mapping[str, Any]) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
+def normalise_values(changes: Mapping[str, Any]) -> dict[str, Any]:
+    """Return ``changes`` with every numeric value stored as a whole number.
+
+    Validation decides *whether* a batch is accepted; this function only decides
+    *how* an accepted batch is stored. It is deliberately total over validated
+    input — it can never refuse anything — so it cannot become a second
+    validator that disagrees with :func:`validate_values`. A value this function
+    cannot narrow (a boolean, or a key the declaration does not know) is passed
+    through untouched.
+
+    A non-integral value never reaches this function: :func:`validate_values`
+    refuses it first, and refusal is preferred over the silent rounding that
+    :func:`int` would perform.
+    """
+    normalised: dict[str, Any] = {}
+    for key, value in changes.items():
+        field = CONFIG_FIELD_BY_KEY.get(key)
+        if field is not None and field.kind == KIND_INTEGER and is_whole_number(value):
+            normalised[key] = int(value)
+        else:
+            normalised[key] = value
+    return normalised
+
+
 def build_entry_data(
     effective: Mapping[str, Any], target: str | None = None
 ) -> dict[str, Any]:
@@ -328,15 +371,22 @@ def build_entry_data(
     carry it. Only declared fields are copied: a stray key read from an older
     entry must not be carried into a new one. The target is added for a
     dedicated entry and omitted for the global entry.
+
+    The values are normalised, so an entry seeded from a decimal source still
+    holds a whole number: the shape of the stored data cannot depend on which
+    path built it. Normalisation is idempotent, so an already-narrowed value is
+    unchanged.
     """
-    data: dict[str, Any] = {
-        field.key: (
-            effective[field.key]
-            if field.key in effective
-            else DEFAULT_OPTIONS[field.key]
-        )
-        for field in CONFIG_FIELDS
-    }
+    data: dict[str, Any] = normalise_values(
+        {
+            field.key: (
+                effective[field.key]
+                if field.key in effective
+                else DEFAULT_OPTIONS[field.key]
+            )
+            for field in CONFIG_FIELDS
+        }
+    )
     if target is not None:
         data[CONF_TARGET_VTHERM] = target
     return data
@@ -347,8 +397,10 @@ def apply_values(hass: Any, entry: ConfigEntry, changes: Mapping[str, Any]) -> N
 
     Validation happens first, and a refused batch raises before anything is
     written: the spec requires a non-conforming write to leave the entry
-    untouched, so there is no partial write. The write lands in ``data`` and
-    clears ``options`` — the obsolete storage must not shadow the new values.
+    untouched, so there is no partial write. The accepted batch is then
+    normalised, so a value submitted as ``5.0`` is stored as ``5`` whichever
+    path submitted it. The write lands in ``data`` and clears ``options`` — the
+    obsolete storage must not shadow the new values.
 
     Raises:
         ConfigStoreError: ``invalid_values``, carrying the per-key error map,
@@ -361,7 +413,7 @@ def apply_values(hass: Any, entry: ConfigEntry, changes: Mapping[str, Any]) -> N
             f"refused batch: {sorted(errors)}",
             errors=errors,
         )
-    new_data = {**entry.data, **dict(changes)}
+    new_data = {**entry.data, **normalise_values(changes)}
     hass.config_entries.async_update_entry(entry, data=new_data, options={})
 
 

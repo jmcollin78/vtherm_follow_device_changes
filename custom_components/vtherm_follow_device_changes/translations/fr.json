@@ -68,6 +68,16 @@
           "restart_candidate_on_duplicate": "Quand un rapport répète celui en attente, attendre à nouveau le délai à partir de maintenant. Désactivé conserve la première échéance."
         }
       }
+    },
+    "error": {
+      "not_a_thermostat": "L'entité sélectionnée n'est pas un thermostat de l'intégration Versatile Thermostat.",
+      "unsupported_thermostat_type": "Ce thermostat est de type {thermostat_type}. Seul un thermostat sur climat est accepté, régulation par vanne comprise.",
+      "invalid_entity": "Le thermostat sélectionné n'existe plus.",
+      "entity_id_conflict": "L'identifiant {entity_id} est déjà utilisé par une autre entité que cette intégration ne gère pas. Libérez-le ou renommez-le, puis rechargez.",
+      "unknown_field": "Ce réglage ne fait pas partie des réglages de suivi déclarés et a été refusé.",
+      "invalid_type": "Cette valeur n'a pas le type attendu pour le réglage.",
+      "out_of_range": "Cette valeur est en dehors des bornes déclarées pour le réglage.",
+      "invalid_values": "Les réglages soumis ont été refusés dans leur ensemble ; rien n'a été écrit."
     }
   },
   "entity": {

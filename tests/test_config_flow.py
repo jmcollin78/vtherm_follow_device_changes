@@ -531,6 +531,32 @@ def test_changing_a_bound_in_the_table_changes_the_form(monkeypatch) -> None:
     assert config["max"] == 2
 
 
+def test_the_form_coerces_every_declared_field_the_way_core_does() -> None:
+    """Submitting the defaults yields the types core really sends per kind.
+
+    Home Assistant pushes the submission through the step schema before the
+    handler sees it, so driving the schema from ``CONFIG_FIELDS`` is what keeps
+    this suite honest: a new numeric field is covered the day it is declared,
+    and a stub that stops coercing is caught here rather than in production.
+    """
+    schema = config_flow.build_options_schema(DEFAULT_OPTIONS)
+    payload = schema({})
+
+    for field in CONFIG_FIELDS:
+        value = payload[field.key]
+        if field.kind == KIND_BOOLEAN:
+            assert type(value) is bool, (
+                f"{field.key} ({field.kind}) arrived as {type(value).__name__}, "
+                "not bool"
+            )
+        else:
+            assert type(value) is float, (
+                f"{field.key} ({field.kind}) arrived as {type(value).__name__}, "
+                "not float"
+            )
+            assert value.is_integer(), f"{field.key} default is not a whole number"
+
+
 # ---------------------------------------------------------------------------
 # Options flow
 # ---------------------------------------------------------------------------
@@ -576,3 +602,96 @@ async def test_options_flow_is_reachable_from_the_entry(hass, add_global_entry) 
     flow = config_flow.FollowDeviceChangesConfigFlow.async_get_options_flow(entry)
 
     assert isinstance(flow, config_flow.FollowDeviceChangesOptionsFlow)
+
+
+# ---------------------------------------------------------------------------
+# The pipeline reproduces Home Assistant
+# ---------------------------------------------------------------------------
+
+
+def test_the_selector_stub_coerces_the_way_core_does() -> None:
+    """The test double must not accept what core turns into another type.
+
+    Home Assistant applies the step's ``data_schema`` to ``user_input`` before
+    the handler runs, and ``NumberSelector.__call__`` is ``vol.Coerce(float)``.
+    A stub that passed values through unchanged made the whole suite blind to a
+    ``5.0`` reaching a validator that demanded an ``int``, which is exactly the
+    defect this change fixes.
+    """
+    from homeassistant.helpers import selector
+
+    number = selector.NumberSelector(
+        selector.NumberSelectorConfig(min=0, max=3600, step=1)
+    )
+    boolean = selector.BooleanSelector()
+
+    assert number(5) == 5.0
+    assert isinstance(number(5), float), "a NumberSelector must yield a float"
+    assert isinstance(boolean(0), bool), "a BooleanSelector must yield a bool"
+    assert boolean(0) is False
+
+
+def _coerced(schema: vol.Schema, values: dict[str, object]) -> dict[str, object]:
+    """Return ``values`` after the step schema, as ``async_configure`` does."""
+    return schema(values)
+
+
+async def test_options_flow_accepts_the_payload_core_hands_it(
+    hass, add_global_entry
+) -> None:
+    """Saving an untouched form stores whole numbers, not the floats core sends.
+
+    The payload is built by applying the step's own ``data_schema``, so it is
+    what Home Assistant would really submit: every numeric field arrives as a
+    ``float``. Before the fix this form was refused as ``invalid_type``, which
+    is the reported bug.
+    """
+    entry = add_global_entry({CONF_CANDIDATE_DELAY_SEC: 5})
+
+    flow = config_flow.FollowDeviceChangesOptionsFlow(entry)
+    flow.hass = hass
+
+    form = await flow.async_step_init()
+    payload = _coerced(form["data_schema"], dict(DEFAULT_OPTIONS))
+
+    assert all(
+        isinstance(payload[field.key], float)
+        for field in CONFIG_FIELDS
+        if field.kind != KIND_BOOLEAN
+    ), "the payload must arrive as floats, or this test proves nothing"
+
+    result = await flow.async_step_init(payload)
+
+    assert result["type"] == "create_entry", result
+    for field in CONFIG_FIELDS:
+        if field.kind == KIND_BOOLEAN:
+            continue
+        stored = entry.data[field.key]
+        assert type(stored) is int, f"{field.key} stored as {type(stored).__name__}"
+        assert stored == DEFAULT_OPTIONS[field.key], field.key
+
+
+async def test_reconfigure_accepts_the_payload_core_hands_it(
+    hass, add_global_entry, add_dedicated_entry
+) -> None:
+    """The reconfigure form survives core's float coercion the same way."""
+    add_global_entry()
+    entry = add_dedicated_entry("vtherm-uid-1", {CONF_CANDIDATE_DELAY_SEC: 6})
+
+    flow = _build_flow(hass)
+    flow.context = {"entry_id": entry.entry_id}
+
+    form = await flow.async_step_reconfigure()
+    # An untouched form submits its defaults; the target is not a form field.
+    payload = _coerced(form["data_schema"], {})
+
+    result = await flow.async_step_reconfigure(payload)
+
+    assert result["type"] == "abort", result
+    assert result["reason"] == "reconfigure_successful"
+    for field in CONFIG_FIELDS:
+        if field.kind == KIND_BOOLEAN:
+            continue
+        assert type(entry.data[field.key]) is int, field.key
+    assert entry.data[CONF_CANDIDATE_DELAY_SEC] == 6
+    assert entry.data[CONF_TARGET_VTHERM] == "vtherm-uid-1"
