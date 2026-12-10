@@ -44,6 +44,11 @@ the mode of a multi-mode unit — is followed the same way. The mode is adopted 
 for a real transition towards a mode the thermostat offers, and a mode that is
 already the one in force is read as an echo rather than as a gesture.
 
+While VTherm's configured window action is actively enforcing off, the plugin
+ignores external start reports and preserves the thermostat's requested mode.
+The window bypass and the configured delays apply. After the window protection
+ends, a new start on the device is followed normally.
+
 A change is not forwarded blindly. Before a command is emitted, the plugin checks:
 
 | Check                   | Why                                                                                                            |
