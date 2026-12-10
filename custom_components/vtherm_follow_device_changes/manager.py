@@ -17,10 +17,12 @@ contained: the thermostat always keeps its own behaviour.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
+from homeassistant.const import STATE_ON
 from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.helpers.event import async_call_later
 from vtherm_api import (
@@ -85,6 +87,7 @@ REASON_STALE_INTENTION = "intention_changed"
 REASON_REPLACED = "replaced"
 REASON_POLICY_DISABLED = "policy_disabled"
 REASON_APPLY_FAILED = "application_failed"
+REASON_WINDOW_TURN_OFF = "window_turn_off_active"
 
 
 def _is_finite_number(value: Any) -> bool:
@@ -652,8 +655,17 @@ class FollowManager:
             return
 
         if observation.kind is UnderlyingObservationKind.HVAC_MODE:
-            # The mode is evaluated before the setpoint of the same report, and a
-            # refused mode never prevents the setpoint from being evaluated.
+            reported_mode = _as_mode(observation.new_value)
+            if reported_mode not in (None, "off") and self._window_turn_off_active():
+                self._record(
+                    VERDICT_IGNORED,
+                    equipment=equipment,
+                    value=reported_mode,
+                    reason=REASON_WINDOW_TURN_OFF,
+                )
+                return
+
+            # A mode is evaluated before any setpoint in the same report.
             await self._async_evaluate_mode(observation)
             if self._carries_setpoint_change(observation):
                 await self._async_evaluate_setpoint(observation)
@@ -699,6 +711,20 @@ class FollowManager:
             return False
 
         return True
+
+    def _window_turn_off_active(self) -> bool:
+        """Read the processed window state published by the thermostat entity."""
+        state = self._hass.states.get(self._thermostat.entity_id)
+        window = state.attributes.get("window_manager") if state is not None else None
+        # The core publishes the processed states, so these already include the
+        # opening and closing delays. Its off reason alone can be manual when
+        # the user was already asking for off before the window opened.
+        return (
+            isinstance(window, Mapping)
+            and not window.get("is_window_bypass", False)
+            and window.get("window_action") == "window_turn_off"
+            and STATE_ON in (window.get("window_state"), window.get("window_auto_state"))
+        )
 
     def _carries_setpoint_change(self, observation: UnderlyingObservation) -> bool:
         """Return whether a mode report also carries a distinct setpoint."""

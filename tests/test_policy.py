@@ -804,6 +804,88 @@ async def test_a_mode_forced_by_a_protection_is_an_echo(policy: Any) -> None:
     assert manager.last_decision["verdict"] == VERDICT_ECHO
 
 
+@pytest.mark.parametrize(
+    ("requested_mode", "window_state", "auto_state"),
+    [("off", "on", "off"), ("heat", "on", "off"), ("off", "off", "on")],
+)
+async def test_active_window_off_discards_a_device_start(
+    policy: Any, requested_mode: str, window_state: str, auto_state: str
+) -> None:
+    """An external restart must leave the previous request untouched."""
+    manager, thermostat = policy()
+    thermostat.vtherm_hvac_mode = "off"
+    thermostat.requested_hvac_mode = requested_mode
+    manager.hass.states.set(
+        thermostat.entity_id,
+        "off",
+        window_manager={
+            "window_action": "window_turn_off",
+            "window_state": window_state,
+            "window_auto_state": auto_state,
+            "is_window_bypass": False,
+        },
+    )
+
+    await manager.async_on_underlying_observed(
+        _observation(
+            kind=UnderlyingObservationKind.HVAC_MODE,
+            new_value="cool",
+            old_value="off",
+            target=23,
+        )
+    )
+    await manager.hass.async_drain()
+
+    assert not thermostat.demands
+    assert thermostat.requested_hvac_mode == requested_mode
+    assert manager.pending is None
+    assert manager.last_decision["reason"] == "window_turn_off_active"
+
+
+@pytest.mark.parametrize(
+    ("window_state", "bypass", "action"),
+    [
+        ("off", False, "window_turn_off"),
+        ("on", True, "window_turn_off"),
+        ("on", False, "window_eco_temp"),
+    ],
+)
+async def test_device_start_is_followed_without_an_effective_window_off(
+    policy: Any, window_state: str, bypass: bool, action: str
+) -> None:
+    """Closing the window, using a bypass or selecting Eco permits normal follow."""
+    manager, thermostat = policy()
+    thermostat.vtherm_hvac_mode = "off"
+    thermostat.requested_hvac_mode = "off"
+    manager.hass.states.set(
+        thermostat.entity_id,
+        "off",
+        window_manager={
+            "window_action": action,
+            "window_state": window_state,
+            "is_window_bypass": bypass,
+        },
+    )
+
+    await manager.async_on_underlying_observed(
+        _observation(kind=UnderlyingObservationKind.HVAC_MODE, new_value="cool", old_value="off")
+    )
+
+    assert [demand.hvac_mode for demand in thermostat.demands] == ["cool"]
+
+
+async def test_manual_off_is_still_followed(policy: Any) -> None:
+    """A device switched off while cooling still requests off in VTherm."""
+    manager, thermostat = policy()
+    thermostat.vtherm_hvac_mode = "cool"
+    thermostat.requested_hvac_mode = "cool"
+    await manager.async_on_underlying_observed(
+        _observation(kind=UnderlyingObservationKind.HVAC_MODE, new_value="off", old_value="cool")
+    )
+
+    assert [demand.hvac_mode for demand in thermostat.demands] == ["off"]
+
+
 async def test_a_mode_not_offered_is_ignored(policy: Any) -> None:
     """A mode the thermostat does not offer creates no intention."""
     manager, thermostat = policy()
